@@ -1,8 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import { toast } from 'vue-sonner'
-import i18n from '@/i18n'
 import { ApiError } from '@/api/request'
 import { useAuthStore } from '@/stores/auth'
+import { markSessionActive, notifySessionEnd } from '@/composables/useSessionGuard'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -36,15 +35,6 @@ const router = createRouter({
   routes,
 })
 
-let sessionExpiredNotified = false
-// 只有本次打开页面后曾经登录成功过，才把 401 当成"会话过期"提示；
-// 首次加载时残留的旧 cookie 应该静默跳登录页，不要每次刷新都弹窗。
-let wasAuthenticated = false
-
-function t(key: string, params?: Record<string, unknown>): string {
-  return String(i18n.global.t(key, params as any))
-}
-
 router.beforeEach(async (to, _from, next) => {
   const authStore = useAuthStore()
 
@@ -76,17 +66,12 @@ router.beforeEach(async (to, _from, next) => {
       try {
         await authStore.checkAuth()
       } catch (e) {
-        if (e instanceof ApiError && e.status === 401 && wasAuthenticated && !sessionExpiredNotified) {
+        if (e instanceof ApiError && e.status === 401) {
           const normalized = e.message.toLowerCase()
           const isLoggedInElsewhere = normalized.includes('logged in elsewhere')
           const isSessionExpired = normalized.includes('session expired')
           if (isLoggedInElsewhere || isSessionExpired) {
-            sessionExpiredNotified = true
-            const titleKey = isLoggedInElsewhere ? 'auth.loggedInElsewhere' : 'auth.sessionExpired'
-            toast.error(t(titleKey), {
-              description: e.message,
-              duration: 3000,
-            })
+            notifySessionEnd(isLoggedInElsewhere ? 'taken_over' : 'expired')
           }
         }
       }
@@ -98,7 +83,7 @@ router.beforeEach(async (to, _from, next) => {
 
   }
 
-  if (authStore.isAuthenticated) wasAuthenticated = true
+  if (authStore.isAuthenticated) markSessionActive()
   next()
 })
 

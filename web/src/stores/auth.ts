@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { authApi, systemApi, type AuthLoginResponse } from '@/api'
+import { markSessionActive, markSessionInactive } from '@/composables/useSessionGuard'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<string | null>(null)
@@ -50,6 +51,7 @@ export const useAuthStore = defineStore('auth', () => {
         isAuthenticated.value = true
         user.value = username
         pendingUsername = null
+        markSessionActive()
       } else {
         isAuthenticated.value = false
         user.value = null
@@ -102,6 +104,7 @@ export const useAuthStore = defineStore('auth', () => {
     } finally {
       isAuthenticated.value = false
       user.value = null
+      markSessionInactive()
     }
   }
 
