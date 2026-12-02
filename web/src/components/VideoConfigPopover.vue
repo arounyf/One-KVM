@@ -35,12 +35,14 @@ import { useConfigStore } from '@/stores/config'
 import { useVideoDeviceConfiguration } from '@/composables/useVideoDeviceConfiguration'
 import type { VideoRotation } from '@/composables/useVideoScaling'
 import VideoInputFields from '@/components/VideoInputFields.vue'
+import { isWebCodecsAvailable, isPrivateOrOverlayHost } from '@/composables/useH264Direct'
 
 export type VideoMode = 'mjpeg' | 'h264' | 'h265' | 'vp8' | 'vp9'
 
 const props = defineProps<{
   open: boolean
   videoMode: VideoMode
+  transport?: 'auto' | 'h264' | 'webrtc'
   videoRotation: VideoRotation
   side?: 'top' | 'right' | 'bottom' | 'left'
 }>()
@@ -48,10 +50,35 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:open', value: boolean): void
   (e: 'update:videoMode', value: VideoMode): void
+  (e: 'update:transport', value: 'auto' | 'h264' | 'webrtc'): void
   (e: 'update:videoRotation', value: VideoRotation): void
 }>()
 
 const { t } = useI18n()
+
+const webCodecsAvailable = isWebCodecsAvailable()
+const displayMode = computed<'mjpeg' | 'webrtc' | 'direct'>(() => {
+  if (props.videoMode === 'mjpeg') return 'mjpeg'
+  const transport = props.transport ?? 'auto'
+  if (transport === 'h264') return 'direct'
+  if (transport === 'auto' && isPrivateOrOverlayHost() && webCodecsAvailable) return 'direct'
+  return 'webrtc'
+})
+function handleDisplayModeChange(value: unknown) {
+  const mode = String(value ?? '')
+  if (mode === 'mjpeg') {
+    emit('update:transport', 'auto')
+    handleVideoModeChange('mjpeg')
+    return
+  }
+  if (mode === 'direct') {
+    handleVideoModeChange('h264')
+    emit('update:transport', 'h264')
+    return
+  }
+  if (props.videoMode === 'mjpeg') handleVideoModeChange('h264')
+  emit('update:transport', 'webrtc')
+}
 const configStore = useConfigStore()
 
 // Device list
@@ -570,10 +597,36 @@ watch(
         <div class="space-y-3">
           <h5 class="text-xs font-medium text-muted-foreground">{{ t('actionbar.streamSettings') }}</h5>
 
-          <!-- Mode Selection -->
+          <!-- Video Mode: MJPEG / WebRTC / Direct H.264 -->
           <div class="space-y-2">
             <div class="flex items-center gap-1">
               <Label class="text-xs text-muted-foreground">{{ t('actionbar.videoMode') }}</Label>
+              <HelpTooltip :content="t('actionbar.videoModeTransportHint')" icon-size="sm" side="right" />
+            </div>
+            <Select
+              :model-value="displayMode"
+              @update:model-value="handleDisplayModeChange"
+              :disabled="loadingCodecs || isRtspCodecLocked"
+            >
+              <SelectTrigger size="sm" class="w-full text-xs">
+                <span class="truncate">
+                  {{ displayMode === 'mjpeg' ? 'MJPEG' : displayMode === 'direct' ? t('actionbar.modeDirect') : 'WebRTC' }}
+                </span>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="mjpeg" class="text-xs">MJPEG</SelectItem>
+                <SelectItem value="webrtc" class="text-xs">WebRTC</SelectItem>
+                <SelectItem value="direct" class="text-xs" :disabled="!webCodecsAvailable">
+                  {{ t('actionbar.modeDirect') }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <!-- Encoder -->
+          <div class="space-y-2">
+            <div class="flex items-center gap-1">
+              <Label class="text-xs text-muted-foreground">{{ t('actionbar.codec') }}</Label>
               <HelpTooltip :content="t('actionbar.videoModeHint')" icon-size="sm" side="right" />
             </div>
             <Select
@@ -598,7 +651,7 @@ watch(
               </SelectTrigger>
               <SelectContent>
                 <SelectItem
-                  v-for="codec in availableCodecs"
+                  v-for="codec in availableCodecs.filter(c => c.id !== 'mjpeg')"
                   :key="codec.id"
                   :value="codec.id"
                   :disabled="isCodecOptionDisabled(codec.id)"

@@ -1138,6 +1138,19 @@ function cancelWebRTCRecovery() {
   webrtcRecoveryAttempts = 0
 }
 
+async function handleTransportChange(value: 'auto' | 'h264' | 'webrtc') {
+  directTransport.value = value
+  try {
+    localStorage.setItem('videoTransport', value)
+  } catch {
+    /* ignore */
+  }
+  if (videoMode.value === 'mjpeg') return
+  h264Direct.disconnect()
+  await webrtc.disconnect()
+  void connectWebRTCSerial('transport-change')
+}
+
 async function stopWebRTCClientActivity() {
   cancelWebRTCRecovery()
   if (webrtcReconnectTimeout) {
@@ -2285,8 +2298,11 @@ function handleKeyUp(e: KeyboardEvent) {
   sendKeyboardEvent('up', canonicalKey, modifierMask)
 }
 
-function getActiveVideoElement(): HTMLImageElement | HTMLVideoElement | null {
-  return videoMode.value !== 'mjpeg' ? webrtcVideoRef.value : videoRef.value
+function getActiveVideoElement(): HTMLImageElement | HTMLVideoElement | HTMLCanvasElement | null {
+  if (videoMode.value === 'mjpeg') return videoRef.value
+  // 直连 H.264 时画面在 canvas 上,坐标映射必须用 canvas,否则隐藏的 <video> 宽高为 0
+  if (useDirectH264.value) return h264CanvasRef.value
+  return webrtcVideoRef.value
 }
 
 function getActiveVideoAspectRatio(): number | null {
@@ -3356,6 +3372,7 @@ onUnmounted(() => {
         :layout="consoleLayout"
         :mouse-mode="mouseMode"
         :video-mode="videoMode"
+        :transport="directTransport"
         :video-rotation="videoRotation"
         :ttyd-running="ttydStatus?.running"
         :show-power="showPower"
@@ -3381,6 +3398,7 @@ onUnmounted(() => {
         @toggle-virtual-keyboard="handleToggleVirtualKeyboard"
         @toggle-mouse-mode="handleToggleMouseMode"
         @update:video-mode="handleVideoModeChange"
+        @update:transport="handleTransportChange"
         @update:video-rotation="setVideoRotation"
         @power-short="handlePowerShort"
         @power-long="handlePowerLong"

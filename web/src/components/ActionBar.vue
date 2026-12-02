@@ -62,6 +62,7 @@ const props = defineProps<{
   layout?: ConsoleLayout
   mouseMode?: 'absolute' | 'relative'
   videoMode?: VideoMode
+  transport?: 'auto' | 'h264' | 'webrtc'
   videoRotation?: VideoRotation
   ttydRunning?: boolean
   showPower?: boolean
@@ -105,6 +106,7 @@ const emit = defineEmits<{
   (e: 'toggleVirtualKeyboard'): void
   (e: 'toggleMouseMode'): void
   (e: 'update:videoMode', mode: VideoMode): void
+  (e: 'update:transport', mode: 'auto' | 'h264' | 'webrtc'): void
   (e: 'update:videoRotation', rotation: VideoRotation): void
   (e: 'powerShort'): void
   (e: 'powerLong'): void
@@ -397,9 +399,11 @@ const hasRightOverflow = computed(() => {
           <VideoConfigPopover
             v-model:open="videoPopoverOpen"
             :video-mode="props.videoMode || 'mjpeg'"
+            :transport="props.transport || 'auto'"
             :video-rotation="props.videoRotation ?? 0"
             :side="isSidebarLayout ? 'right' : 'bottom'"
             @update:video-mode="emit('update:videoMode', $event)"
+            @update:transport="emit('update:transport', $event)"
             @update:video-rotation="emit('update:videoRotation', $event)"
           />
         </div>
