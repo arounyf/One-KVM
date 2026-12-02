@@ -75,6 +75,7 @@ desktop = [
     "dep:one-kvm-bluetooth-hid",
     "dep:cpal",
     "dep:windows-sys",
+    "dep:wtransport",
 ]
 [dependencies]
 # Async runtime
@@ -125,6 +126,7 @@ mime_guess = { version = "2", optional = true }
 # TLS/HTTPS
 openssl = { version = "0.10", features = ["vendored"], optional = true }
 rcgen = { version = "0.14", optional = true }
+wtransport = { version = "0.7", optional = true, features = ["self-signed"] }
 axum-server = { version = "0.8", features = ["tls-openssl"], optional = true }
 
 # CLI argument parsing

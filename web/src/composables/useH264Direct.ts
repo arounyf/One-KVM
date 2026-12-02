@@ -1,14 +1,15 @@
 /**
- * H.264 直连(WebSocket + WebCodecs)
+ * H.264 直连(WebTransport/QUIC 优先,WebSocket 回退)+ WebCodecs
  *
- * 服务端 `/api/ws/video` 推送共享编码管线的 H.264 Annex-B 帧,
- * 这里用 `VideoDecoder` 解码后画到 canvas。不走 WebRTC/ICE/STUN/TURN。
- *
- * 帧格式: [0]标志位(bit0=关键帧) [1..8]pts i64 BE [9..16]seq u64 BE [17..]Annex-B
+ * 服务端:
+ * - WebTransport: udp :443/video,自签 ECDSA 证书,浏览器用 serverCertificateHashes 校验;
+ *   datagram 分片: [seq u32][idx u16][total u16][flags u8][rsv 3][pts i64][data]
+ * - WebSocket: /api/ws/video,帧格式 [flags u8][rsv 3][pts i64][seq u64][Annex-B]
  */
 import { onUnmounted, ref, type Ref } from 'vue'
 
 export type H264DirectState = 'idle' | 'connecting' | 'connected' | 'failed'
+export type H264Transport = 'webtransport' | 'websocket'
 
 export interface H264DirectStats {
   fps: number
@@ -16,12 +17,18 @@ export interface H264DirectStats {
   width: number
   height: number
   dropped: number
+  transport: H264Transport | ''
 }
 
-const FRAME_HEADER_LEN = 17
+const WS_HEADER_LEN = 17
+const WT_HEADER_LEN = 20
 
 export function isWebCodecsAvailable(): boolean {
   return typeof window !== 'undefined' && 'VideoDecoder' in window
+}
+
+export function isWebTransportAvailable(): boolean {
+  return typeof window !== 'undefined' && 'WebTransport' in window
 }
 
 export function isPrivateOrOverlayHost(): boolean {
@@ -42,7 +49,6 @@ export function isPrivateOrOverlayHost(): boolean {
 }
 
 function codecStringFromSps(data: Uint8Array): string | null {
-  // 在 Annex-B 码流里找 SPS(NAL type 7)
   let i = 0
   while (i + 4 < data.length) {
     let sc = -1
@@ -71,9 +77,18 @@ function codecStringFromSps(data: Uint8Array): string | null {
 
 export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
   const state = ref<H264DirectState>('idle')
-  const stats = ref<H264DirectStats>({ fps: 0, kbps: 0, width: 0, height: 0, dropped: 0 })
+  const stats = ref<H264DirectStats>({
+    fps: 0,
+    kbps: 0,
+    width: 0,
+    height: 0,
+    dropped: 0,
+    transport: '',
+  })
 
   let ws: WebSocket | null = null
+  let wt: WebTransport | null = null
+  let wtWriter: WritableStreamDefaultWriter<Uint8Array> | null = null
   let decoder: VideoDecoder | null = null
   let decoderCodec = ''
   let needKeyframe = true
@@ -85,6 +100,10 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
   let manualClose = false
 
   function requestKeyframe() {
+    if (wtWriter) {
+      wtWriter.write(new TextEncoder().encode('K')).catch(() => {})
+      return
+    }
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'keyframe' }))
     }
@@ -130,20 +149,12 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
       codec,
       optimizeForLatency: true,
       hardwareAcceleration: 'prefer-hardware',
-      // Chrome/Safari 支持 Annex-B 输入,省去自己拼 avcC
       avc: { format: 'annexb' },
     } as VideoDecoderConfig)
     decoderCodec = codec
   }
 
-  function handleBinary(buffer: ArrayBuffer) {
-    if (buffer.byteLength <= FRAME_HEADER_LEN) return
-    const view = new DataView(buffer)
-    const flags = view.getUint8(0)
-    const key = (flags & 0x01) === 0x01
-    const pts = Number(view.getBigInt64(1, false))
-    const data = new Uint8Array(buffer, FRAME_HEADER_LEN)
-
+  function handleFrame(key: boolean, pts: number, data: Uint8Array) {
     if (!decoder) {
       if (!key) return
       ensureDecoder(data)
@@ -154,7 +165,6 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
       needKeyframe = false
     }
 
-    // 解码队列积压时丢弃 delta 帧,并请求新的关键帧
     const dec = decoder!
     if (dec.decodeQueueSize > 3 && !key) {
       dropped += 1
@@ -172,12 +182,20 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
           data,
         }),
       )
-      bytesWindow += buffer.byteLength
+      bytesWindow += data.byteLength
       framesWindow += 1
     } catch {
       needKeyframe = true
       requestKeyframe()
     }
+  }
+
+  function handleWsBinary(buffer: ArrayBuffer) {
+    if (buffer.byteLength <= WS_HEADER_LEN) return
+    const view = new DataView(buffer)
+    const key = (view.getUint8(0) & 0x01) === 0x01
+    const pts = Number(view.getBigInt64(1, false))
+    handleFrame(key, pts, new Uint8Array(buffer, WS_HEADER_LEN))
   }
 
   function startStats() {
@@ -194,32 +212,116 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     }, 1000)
   }
 
-  function connect() {
-    if (!isWebCodecsAvailable()) {
-      state.value = 'failed'
-      return
+  async function fetchJson(path: string): Promise<any | null> {
+    try {
+      const res = await fetch(path, { credentials: 'include' })
+      if (!res.ok) return null
+      return await res.json()
+    } catch {
+      return null
     }
-    disconnect()
-    manualClose = false
-    state.value = 'connecting'
-    needKeyframe = true
+  }
 
+  async function readDatagrams() {
+    if (!wt) return
+    const reader = wt.datagrams.readable.getReader()
+    const reassembly = new Map<
+      number,
+      { total: number; parts: (Uint8Array | undefined)[]; key: boolean; pts: number; received: number }
+    >()
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        if (!value || value.byteLength <= WT_HEADER_LEN) continue
+        const dv = new DataView(value.buffer, value.byteOffset, value.byteLength)
+        const seq = dv.getUint32(0)
+        const index = dv.getUint16(4)
+        const total = dv.getUint16(6)
+        const key = (dv.getUint8(8) & 0x01) === 0x01
+        const pts = Number(dv.getBigInt64(12))
+        const chunk = value.subarray(WT_HEADER_LEN)
+
+        let entry = reassembly.get(seq)
+        if (!entry) {
+          entry = { total, parts: new Array(total), key, pts, received: 0 }
+          reassembly.set(seq, entry)
+        }
+        if (!entry.parts[index]) {
+          entry.parts[index] = chunk
+          entry.received += 1
+        }
+        if (entry.received === entry.total) {
+          let length = 0
+          for (const part of entry.parts) length += part?.length ?? 0
+          const data = new Uint8Array(length)
+          let offset = 0
+          for (const part of entry.parts) {
+            if (!part) continue
+            data.set(part, offset)
+            offset += part.length
+          }
+          reassembly.delete(seq)
+          handleFrame(entry.key, entry.pts, data)
+        }
+        if (reassembly.size > 64) {
+          const oldest = reassembly.keys().next().value
+          if (oldest !== undefined) reassembly.delete(oldest)
+        }
+      }
+    } catch {
+      /* closed */
+    }
+  }
+
+  async function connectWebTransport(): Promise<boolean> {
+    if (!isWebTransportAvailable()) return false
+    const cert = await fetchJson('/api/transport/cert-hash')
+    const token = await fetchJson('/api/transport/wt-token')
+    if (!cert?.hash || !token?.token) return false
+
+    const hashBytes = Uint8Array.from(atob(cert.hash), c => c.charCodeAt(0))
+    const port = cert.port || 443
+    const url = `https://${window.location.hostname}:${port}/video`
+    try {
+      wt = new WebTransport(url, {
+        serverCertificateHashes: [{ algorithm: 'sha-256', value: hashBytes }],
+      } as WebTransportOptions)
+      await wt.ready
+      wtWriter = wt.datagrams.writable.getWriter()
+      await wtWriter.write(new TextEncoder().encode(token.token))
+      void readDatagrams()
+      stats.value.transport = 'webtransport'
+      return true
+    } catch (error) {
+      console.warn('[h264-direct] WebTransport failed, falling back to WebSocket', error)
+      try {
+        wt?.close()
+      } catch {
+        /* ignore */
+      }
+      wt = null
+      wtWriter = null
+      return false
+    }
+  }
+
+  function connectWebSocket() {
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
     ws = new WebSocket(`${proto}://${window.location.host}/api/ws/video`)
     ws.binaryType = 'arraybuffer'
-
     ws.onopen = () => {
       state.value = 'connected'
+      stats.value.transport = 'websocket'
       startStats()
       requestKeyframe()
     }
     ws.onmessage = (event) => {
       if (typeof event.data === 'string') {
-        // 服务端错误/提示
         console.warn('[h264-direct] server:', event.data)
         return
       }
-      handleBinary(event.data as ArrayBuffer)
+      handleWsBinary(event.data as ArrayBuffer)
     }
     ws.onerror = () => {
       if (!manualClose) state.value = 'failed'
@@ -229,8 +331,54 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     }
   }
 
+  async function connect() {
+    if (!isWebCodecsAvailable()) {
+      state.value = 'failed'
+      return
+    }
+    disconnect()
+    manualClose = false
+    state.value = 'connecting'
+    needKeyframe = true
+
+    const prefer = (() => {
+      try {
+        return localStorage.getItem('h264Transport') || 'auto'
+      } catch {
+        return 'auto'
+      }
+    })()
+
+    if (prefer !== 'websocket') {
+      const ok = await connectWebTransport()
+      if (ok) {
+        state.value = 'connected'
+        startStats()
+        requestKeyframe()
+        return
+      }
+    }
+    connectWebSocket()
+  }
+
   function disconnect() {
     manualClose = true
+    if (wtWriter) {
+      try {
+        wtWriter.close()
+      } catch {
+        /* ignore */
+      }
+      wtWriter = null
+    }
+    if (wt) {
+      try {
+        wt.close()
+      } catch {
+        /* ignore */
+      }
+      wt = null
+    }
     if (ws) {
       try {
         ws.close()

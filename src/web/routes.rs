@@ -21,12 +21,16 @@ use super::handlers;
 #[cfg(unix)]
 use super::uac_ws::uac_audio_ws_handler;
 use super::video_ws::video_ws_handler;
+use super::wt_video;
 use super::ws::ws_handler;
 use crate::auth::auth_middleware;
 use crate::hid::websocket::ws_hid_handler;
 use crate::state::AppState;
 
 pub fn create_router(state: Arc<AppState>) -> Router {
+    // WebTransport(QUIC)视频端点,幂等启动
+    wt_video::spawn(state.clone());
+
     let redfish_router = {
         let config = state.config.get();
         if config.redfish.enabled {
@@ -71,6 +75,9 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/video/input-status", get(handlers::video_input_status))
         // WebSocket endpoint for real-time events
         .route("/ws", any(ws_handler))
+        // WebTransport:自签证书哈希 + 一次性连接 token
+        .route("/transport/cert-hash", get(wt_video::wt_cert_hash))
+        .route("/transport/wt-token", get(wt_video::wt_token))
         // Stream control endpoints
         .route("/stream/status", get(handlers::stream_state))
         .route("/stream/start", post(handlers::stream_start))

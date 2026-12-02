@@ -8,6 +8,7 @@ mod static_files;
 #[cfg(unix)]
 mod uac_ws;
 mod video_ws;
+mod wt_video;
 mod ws;
 
 pub use audio_ws::audio_ws_handler;
