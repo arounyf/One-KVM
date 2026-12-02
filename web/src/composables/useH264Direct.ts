@@ -30,7 +30,10 @@ const MSG_VIDEO = 0
 const MSG_AUDIO = 1
 const MSG_CONTROL = 2
 const MSG_KEYFRAME = 3
+const MSG_FEC = 4
 const KEYFRAME_HEADER = 17
+const WT_FEC_HEADER = 14
+const FEC_BLOCK = 4
 const NACK_SWEEP_MS = 15
 const NACK_FIRST_MS = 20
 const NACK_TIMEOUT_MS = 400
@@ -126,11 +129,14 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     received: number
     firstSeen: number
     nacks: number
+    frameLen: number
+    parities: Map<number, { count: number; data: Uint8Array }>
   }
   let wtReassembly = new Map<number, WtPart>()
   let nackTimer: number | null = null
   let lastAudioSeq = -1
   let lastDecodedPts = -1
+  let lastDecodedSeq = -1
 
   // 自适应码率（ABR）
   let maxBitrateKbps = 0
@@ -429,7 +435,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     for (const [seq, entry] of wtReassembly) {
       if (entry.received === entry.total) continue
       // 该帧已经通过可靠流/其他路径解码：冗余 datagram 副本直接丢弃
-      if (entry.pts <= lastDecodedPts) {
+      if (entry.pts > 0 && entry.pts <= lastDecodedPts) {
         wtReassembly.delete(seq)
         continue
       }
@@ -457,6 +463,38 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
         }
       }
     }
+  }
+
+  function xorInto(target: Uint8Array, source: Uint8Array) {
+    for (let i = 0; i < source.length && i < target.length; i++) {
+      target[i]! ^= source[i]!
+    }
+  }
+
+  /** 尝试用校验片恢复每个块里的单丢片；返回该帧是否已完整。 */
+  function tryRecover(entry: WtPart): boolean {
+    for (const [block, parity] of entry.parities) {
+      const startIndex = block * FEC_BLOCK
+      const missing: number[] = []
+      for (let offset = 0; offset < parity.count; offset++) {
+        const index = startIndex + offset
+        if (index < entry.total && !entry.parts[index]) missing.push(index)
+      }
+      if (missing.length !== 1 || entry.frameLen <= 0) continue
+      const index = missing[0]!
+      const recovered = new Uint8Array(parity.data)
+      for (let offset = 0; offset < parity.count; offset++) {
+        const other = startIndex + offset
+        if (other === index) continue
+        const part = entry.parts[other]
+        if (part) xorInto(recovered, part)
+      }
+      const start = index * 1100
+      const length = Math.max(0, Math.min(1100, entry.frameLen - start))
+      entry.parts[index] = recovered.subarray(0, length)
+      entry.received += 1
+    }
+    return entry.received === entry.total
   }
 
   function startNackSweep() {
@@ -496,6 +534,47 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
           getAudioPlayer().pushDirectPacket(value.subarray(WT_AUDIO_HEADER), ptsUs)
           continue
         }
+        if (type === MSG_FEC) {
+          if (value.byteLength <= WT_FEC_HEADER) continue
+          const fv = new DataView(value.buffer, value.byteOffset, value.byteLength)
+          const seq = fv.getUint32(1)
+          if (seq <= lastDecodedSeq) continue
+          const block = fv.getUint16(5)
+          const count = fv.getUint8(7)
+          const total = fv.getUint16(8)
+          const frameLen = fv.getUint32(10)
+          let entry = wtReassembly.get(seq)
+          if (!entry) {
+            entry = {
+              total,
+              parts: new Array(total),
+              key: false,
+              pts: 0,
+              received: 0,
+              firstSeen: performance.now(),
+              nacks: 0,
+              frameLen,
+              parities: new Map(),
+            }
+            wtReassembly.set(seq, entry)
+          }
+          entry.parities.set(block, { count, data: value.subarray(WT_FEC_HEADER) })
+          if (tryRecover(entry) && entry.pts > 0) {
+            let length = 0
+            for (const part of entry.parts) length += part?.length ?? 0
+            const full = new Uint8Array(length)
+            let offset = 0
+            for (const part of entry.parts) {
+              if (!part) continue
+              full.set(part, offset)
+              offset += part.length
+            }
+            wtReassembly.delete(seq)
+            lastDecodedSeq = seq
+            handleFrame(entry.key, entry.pts, full)
+          }
+          continue
+        }
         if (type === MSG_CONTROL) {
           try {
             const message = JSON.parse(new TextDecoder().decode(value.subarray(1)))
@@ -515,6 +594,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
         const index = dv.getUint16(5)
         const total = dv.getUint16(7)
         const key = (dv.getUint8(9) & 0x01) === 0x01
+        const frameLen = (dv.getUint8(10) << 16) | (dv.getUint8(11) << 8) | dv.getUint8(12)
         const pts = Number(dv.getBigInt64(13))
         const chunk = value.subarray(WT_VIDEO_HEADER)
 
@@ -528,14 +608,19 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
             received: 0,
             firstSeen: performance.now(),
             nacks: 0,
+            frameLen,
+            parities: new Map(),
           }
           wtReassembly.set(seq, entry)
+        } else {
+          entry.pts = entry.pts || pts
+          entry.frameLen = frameLen
         }
         if (!entry.parts[index]) {
           entry.parts[index] = chunk
           entry.received += 1
         }
-        if (entry.received === entry.total) {
+        if (tryRecover(entry)) {
           let length = 0
           for (const part of entry.parts) length += part?.length ?? 0
           const data = new Uint8Array(length)
@@ -546,6 +631,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
             offset += part.length
           }
           wtReassembly.delete(seq)
+          lastDecodedSeq = seq
           handleFrame(entry.key, entry.pts, data)
         }
         if (wtReassembly.size > 64) {
@@ -695,6 +781,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     resetMediaClock()
     lastAudioSeq = -1
     lastDecodedPts = -1
+    lastDecodedSeq = -1
     maxBitrateKbps = 0
     targetBitrateKbps = 0
     lossFramesWindow = 0
