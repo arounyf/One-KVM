@@ -68,11 +68,19 @@ async function fetchIceServers(): Promise<RTCIceServer[]> {
     console.warn('[WebRTC] Failed to fetch ICE servers from API, using fallback:', err)
   }
 
-  const isLocalConnection = typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' ||
-     window.location.hostname === '127.0.0.1' ||
-     window.location.hostname.startsWith('192.168.') ||
-     window.location.hostname.startsWith('10.'))
+  const host = typeof window !== 'undefined' ? window.location.hostname : ''
+  const isLocalConnection =
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    /^192\.168\./.test(host) ||
+    /^10\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    host.endsWith('.local') ||
+    host.includes(':')
 
   if (isLocalConnection) {
     allowMdnsHostCandidates = false

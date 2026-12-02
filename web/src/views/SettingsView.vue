@@ -1496,9 +1496,10 @@ async function saveVideoCard(card: 'capture' | 'encoder' | 'connection') {
     } else {
       await configStore.updateStream({
         stun_server: config.value.stun_server.trim(),
-        turn_server: config.value.turn_server.trim(),
-        turn_username: config.value.turn_username.trim(),
-        turn_password: config.value.turn_password.trim(),
+        // 定制版已去掉 TURN:保存时清空,避免旧配置残留
+        turn_server: '',
+        turn_username: '',
+        turn_password: '',
       })
     }
     toast.success(t('settingsUi.saveDone'))
@@ -2986,52 +2987,6 @@ watch(isWindows, () => {
                     v-model="config.stun_server"
                     :placeholder="t('settings.stunServerPlaceholder')"
                   />
-                </div>
-                <Separator />
-                <div class="settings-field space-y-2">
-                  <Label for="turn-server">{{ t('settings.turnServer') }}</Label>
-                  <Input
-                    id="turn-server"
-                    v-model="config.turn_server"
-                    :placeholder="t('settings.turnServerPlaceholder')"
-                  />
-                </div>
-                <div class="settings-field-list grid gap-4 sm:grid-cols-2">
-                  <div class="settings-field space-y-2">
-                    <Label for="turn-username">{{ t('settings.turnUsername') }}</Label>
-                    <Input
-                      id="turn-username"
-                      v-model="config.turn_username"
-                      :disabled="!config.stun_server && !config.turn_server"
-                    />
-                  </div>
-                  <div class="settings-field space-y-2">
-                    <Label for="turn-password">{{ t('settings.turnPassword') }}</Label>
-                    <div class="relative">
-                      <Input
-                        id="turn-password"
-                        v-model="config.turn_password"
-                        :type="showPasswords ? 'text' : 'password'"
-                        autocomplete="off"
-                        :disabled="!config.stun_server && !config.turn_server"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        class="absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground"
-                        :aria-label="
-                          showPasswords
-                            ? t('extensions.rustdesk.hidePassword')
-                            : t('extensions.rustdesk.showPassword')
-                        "
-                        @click="showPasswords = !showPasswords"
-                      >
-                        <Eye v-if="!showPasswords" class="size-4" />
-                        <EyeOff v-else class="size-4" />
-                      </Button>
-                    </div>
-                  </div>
                 </div>
               </CardContent>
             </Card>

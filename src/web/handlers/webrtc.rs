@@ -163,17 +163,9 @@ pub async fn webrtc_ice_servers(State(state): State<Arc<AppState>>) -> Json<IceS
             });
         }
 
-        if let Some(turn) = turn_server {
-            let username = config.stream.turn_username.clone();
-            let credential = config.stream.turn_password.clone();
-            if username.is_some() && credential.is_some() {
-                ice_servers.push(IceServerInfo {
-                    urls: vec![turn.to_string()],
-                    username,
-                    credential,
-                });
-            }
-        }
+        // 定制版:不下发 TURN。用户网络已通(能打开后台)时不需要中继,
+        // 下发 TURN 只会让浏览器在直连失败时静默走中继,产生大流量。
+        let _ = turn_server;
     } else {
         // No custom servers — baked-in public STUN
         ice_servers.push(IceServerInfo {

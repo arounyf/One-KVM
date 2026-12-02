@@ -252,20 +252,13 @@ impl UniversalSession {
                 ..Default::default()
             });
         }
-        for turn in &config.webrtc.turn_servers {
-            // Skip TURN servers without credentials (webrtc-rs requires them)
-            if turn.username.is_empty() || turn.credential.is_empty() {
-                warn!(
-                    "Skipping TURN server {:?} - credentials required but missing",
-                    turn.urls
-                );
-                continue;
-            }
-            ice_servers.push(RTCIceServer {
-                urls: turn.urls.clone(),
-                username: turn.username.clone(),
-                credential: turn.credential.clone(),
-            });
+        // 定制版:设备侧不再加入 TURN 服务器,只保留 STUN(可选)。
+        // 没有 relay 候选,ICE 只能走 host/srflx 直连。
+        if !config.webrtc.turn_servers.is_empty() {
+            info!(
+                "Ignoring {} TURN server(s): relay removed in custom build",
+                config.webrtc.turn_servers.len()
+            );
         }
 
         let rtc_config = RTCConfiguration {
