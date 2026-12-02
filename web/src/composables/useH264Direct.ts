@@ -156,7 +156,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
 
     // 解码队列积压时丢弃 delta 帧,并请求新的关键帧
     const dec = decoder!
-    if (dec.decodeQueueSize > 6 && !key) {
+    if (dec.decodeQueueSize > 3 && !key) {
       dropped += 1
       stats.value.dropped = dropped
       needKeyframe = true

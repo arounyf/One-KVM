@@ -184,6 +184,13 @@ watch(
   },
 )
 
+watch(
+  () => h264Direct.stats.value.fps,
+  (fps) => {
+    if (useDirectH264.value) backendFps.value = fps
+  },
+)
+
 const backendFps = ref(0)
 
 interface ClientStat {
@@ -377,7 +384,7 @@ const videoDetails = computed<StatusDetail[]>(() => {
   const paused = isMjpegPaused.value
 
   const inputFmt = stream.format || 'MJPEG'
-  const outputFmt = videoMode.value === 'mjpeg' ? 'MJPEG' : `${videoMode.value.toUpperCase()} (WebRTC)`
+  const outputFmt = videoMode.value === 'mjpeg' ? 'MJPEG' : useDirectH264.value ? 'H264 (Direct)' : `${videoMode.value.toUpperCase()} (WebRTC)`
   const formatDisplay = inputFmt === outputFmt ? inputFmt : `${inputFmt} → ${outputFmt}`
 
   const targetFpsValue = formatFpsValue(stream.targetFps ?? 0)
@@ -396,6 +403,10 @@ const videoDetails = computed<StatusDetail[]>(() => {
     { label: t('statusCard.fpsTarget'), value: targetFpsValue },
     { label: t('statusCard.fpsActual'), value: actualFpsValue, status: actualStatus },
   ]
+
+  if (useDirectH264.value) {
+    details.push({ label: 'Bitrate', value: `${h264Direct.stats.value.kbps} kbps` })
+  }
 
   return details
 })
@@ -937,6 +948,9 @@ async function connectWebRTCSerial(reason: string): Promise<boolean> {
     if (useDirectH264.value) {
       videoDebugLog('Connecting via direct H.264 (WebCodecs)', { reason })
       h264Direct.connect()
+      // 直连没有 WebRTC 音频轨道,音频走 /api/ws/audio(Opus)
+      await unifiedAudio.switchMode('ws')
+      await unifiedAudio.connect()
       return true
     }
     return webrtc.connect()
