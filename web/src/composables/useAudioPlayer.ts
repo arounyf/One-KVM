@@ -85,9 +85,10 @@ export function useAudioPlayer() {
       if (!decoder) await initDecoder()
       if (!audioContext) initAudioContext()
 
-      // Resume AudioContext (browser autoplay policy)
+      // 不要 await resume()：没有用户手势时它会一直 pending，阻塞后面的 WebSocket 建立。
+      // 音频包到达时 handleAudioPacket 还会再尝试 resume。
       if (audioContext?.state === 'suspended') {
-        await audioContext.resume()
+        void audioContext.resume()
       }
 
       const url = buildWsUrl('/api/ws/audio')

@@ -1707,7 +1707,13 @@ async function connectWebRTCOnly(codec: VideoMode = 'h264') {
 
       videoLoading.value = false
       videoMode.value = codec
-      unifiedAudio.switchMode('webrtc')
+      if (useDirectH264.value) {
+        // 直连没有 WebRTC 音轨，音频必须留在 /api/ws/audio
+        await unifiedAudio.switchMode('ws')
+        await unifiedAudio.connect()
+      } else {
+        await unifiedAudio.switchMode('webrtc')
+      }
     } else {
       throw new Error('WebRTC connection failed')
     }
@@ -1836,7 +1842,13 @@ async function switchToWebRTC(codec: VideoMode = 'h264') {
 
       videoLoading.value = false
 
-      unifiedAudio.switchMode('webrtc')
+      if (useDirectH264.value) {
+        // 直连没有 WebRTC 音轨，音频必须留在 /api/ws/audio
+        await unifiedAudio.switchMode('ws')
+        await unifiedAudio.connect()
+      } else {
+        await unifiedAudio.switchMode('webrtc')
+      }
     } else {
       throw new Error('WebRTC connection failed')
     }
