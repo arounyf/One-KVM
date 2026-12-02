@@ -27,7 +27,8 @@ export function useUnifiedAudio() {
     if (el) {
       webrtcVideoElement = el
       el.volume = volume.value
-      const shouldMute = muted.value || volume.value === 0
+      // 只有 WebRTC 音频模式才允许出声,避免和 WS 音频叠加
+      const shouldMute = muted.value || volume.value === 0 || audioMode.value !== 'webrtc'
       el.muted = shouldMute
     }
   }
@@ -44,8 +45,10 @@ export function useUnifiedAudio() {
 
     if (audioMode.value === 'ws') {
       wsPlayer.disconnect()
+    } else if (webrtcVideoElement) {
+      // 离开 WebRTC:必须静音视频元素,否则旧的 WebRTC 音频会和 WS 音频同时出声
+      webrtcVideoElement.muted = true
     }
-    // WebRTC audio doesn't need manual disconnect, handled by video element
 
     audioMode.value = mode
 
@@ -68,7 +71,7 @@ export function useUnifiedAudio() {
 
     // Sync to WebRTC video element
     if (webrtcVideoElement) {
-      const shouldMute = muted.value || newVolume === 0
+      const shouldMute = muted.value || newVolume === 0 || audioMode.value !== 'webrtc'
       webrtcVideoElement.volume = newVolume
       webrtcVideoElement.muted = shouldMute
     }
@@ -86,7 +89,7 @@ export function useUnifiedAudio() {
 
     // WebRTC video element
     if (webrtcVideoElement) {
-      webrtcVideoElement.muted = m || volume.value === 0
+      webrtcVideoElement.muted = m || volume.value === 0 || audioMode.value !== 'webrtc'
     }
   }
 
