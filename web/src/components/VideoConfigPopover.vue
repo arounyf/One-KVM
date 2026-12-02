@@ -277,7 +277,8 @@ const encoderOptions = computed<EncoderOption[]>(() => {
       })
     }
   }
-  return options
+  // 首页只展示当前可用的编码器;不可用的后端/编码器留给设置页展示
+  return options.filter(option => option.available)
 })
 
 const selectedEncoderValue = computed(() => {

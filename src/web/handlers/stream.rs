@@ -332,9 +332,33 @@ pub async fn stream_codecs_list() -> Json<AvailableCodecsResponse> {
     let registry = EncoderRegistry::global();
 
     // Build backends list
+    use crate::video::codec::registry::EncoderBackend;
+
     let detected = registry.available_backends();
     let mut backends = Vec::new();
-    for backend in crate::video::codec::registry::EncoderBackend::all() {
+    // 按 CPU 架构过滤:arm 平台不展示 x86 专属后端
+    let catalog: &[EncoderBackend] = match std::env::consts::ARCH {
+        "x86_64" | "x86" => &[
+            EncoderBackend::Vaapi,
+            EncoderBackend::Nvenc,
+            EncoderBackend::Qsv,
+            EncoderBackend::Amf,
+            EncoderBackend::Software,
+        ],
+        "aarch64" => &[
+            EncoderBackend::Rkmpp,
+            EncoderBackend::V4l2m2m,
+            EncoderBackend::Allwinner,
+            EncoderBackend::Software,
+        ],
+        "arm" => &[
+            EncoderBackend::V4l2m2m,
+            EncoderBackend::Allwinner,
+            EncoderBackend::Software,
+        ],
+        _ => &[EncoderBackend::Software],
+    };
+    for backend in catalog {
         let mut format_ids: Vec<String> = backend
             .static_formats()
             .iter()
