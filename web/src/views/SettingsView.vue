@@ -2935,12 +2935,15 @@ watch(isWindows, () => {
                         v-for="backend in availableBackends"
                         :key="backend.id"
                         :value="backend.id"
+                        :disabled="backend.available === false"
                         >{{ backend.name }}
                         {{
                           backend.is_hardware
                             ? `(${t('settings.hardware')})`
                             : `(${t('settings.software')})`
-                        }}</SelectItem
+                        }}<span v-if="backend.available === false"
+                          >({{ t('actionbar.encoderUnavailable') }})</span
+                        ></SelectItem
                       >
                     </SelectContent>
                   </Select>
