@@ -9,6 +9,7 @@ import { useWebSocket } from '@/composables/useWebSocket'
 import { useConsoleEvents } from '@/composables/useConsoleEvents'
 import { useHidWebSocket } from '@/composables/useHidWebSocket'
 import { useWebRTC } from '@/composables/useWebRTC'
+import { useH264Direct, isWebCodecsAvailable, isPrivateOrOverlayHost } from '@/composables/useH264Direct'
 import { useVideoSession } from '@/composables/useVideoSession'
 import { useVideoScaling, type VideoRotation } from '@/composables/useVideoScaling'
 import { useFeatureVisibility } from '@/composables/useFeatureVisibility'
@@ -120,6 +121,23 @@ function setVideoRotation(rotation: VideoRotation) {
 
 const videoRef = ref<HTMLImageElement | null>(null)
 const webrtcVideoRef = ref<HTMLVideoElement | null>(null)
+const h264CanvasRef = ref<HTMLCanvasElement | null>(null)
+// auto: 私有/overlay 地址走直连;h264/webrtc 可手动强制
+const directTransport = ref<'auto' | 'h264' | 'webrtc'>(
+  ((typeof localStorage !== 'undefined' ? localStorage.getItem('videoTransport') : null) as
+    | 'auto'
+    | 'h264'
+    | 'webrtc'
+    | null) || 'auto',
+)
+const useDirectH264 = computed(
+  () =>
+    videoMode.value !== 'mjpeg' &&
+    isWebCodecsAvailable() &&
+    (directTransport.value === 'h264' ||
+      (directTransport.value === 'auto' && isPrivateOrOverlayHost())),
+)
+const h264Direct = useH264Direct(h264CanvasRef)
 const videoContainerRef = ref<HTMLDivElement | null>(null)
 const isFullscreen = ref(false)
 const videoLoading = ref(true)
@@ -146,6 +164,25 @@ const {
   updateSourceSize: updateVideoSourceSize,
   setScaleMode: setVideoScaleMode,
 } = useVideoScaling({ rotation: videoRotation })
+
+// H.264 直连:把解码尺寸同步给缩放逻辑;失败时自动回落 WebRTC
+watch(
+  () => [h264Direct.stats.value.width, h264Direct.stats.value.height, h264Direct.state.value] as const,
+  ([width, height, state]) => {
+    if (width > 0 && height > 0) {
+      videoSourceSize.value = { width, height }
+    }
+    if (state === 'connected') {
+      videoLoading.value = false
+      videoError.value = false
+    }
+    if (state === 'failed' && useDirectH264.value) {
+      console.warn('[h264-direct] failed, falling back to WebRTC')
+      directTransport.value = 'webrtc'
+      void connectWebRTCSerial('h264-direct-fallback')
+    }
+  },
+)
 
 const backendFps = ref(0)
 
@@ -262,6 +299,11 @@ const videoStatus = computed<ConnectionStatus>(() => {
   if (videoError.value) return 'error'
   if (videoLoading.value) return 'connecting'
   if (videoMode.value !== 'mjpeg') {
+    if (useDirectH264.value) {
+      if (h264Direct.state.value === 'connected') return 'connected'
+      if (h264Direct.state.value === 'failed') return 'error'
+      return 'connecting'
+    }
     if (webrtc.isConnecting.value) return 'connecting'
     if (webrtc.isConnected.value) return 'connected'
   }
@@ -892,6 +934,11 @@ async function connectWebRTCSerial(reason: string): Promise<boolean> {
       videoDebugLog('Discarding WebRTC connect after mode changed to MJPEG', { reason })
       return false
     }
+    if (useDirectH264.value) {
+      videoDebugLog('Connecting via direct H.264 (WebCodecs)', { reason })
+      h264Direct.connect()
+      return true
+    }
     return webrtc.connect()
   })()
 
@@ -1083,6 +1130,7 @@ async function stopWebRTCClientActivity() {
     clearTimeout(webrtcReconnectTimeout)
     webrtcReconnectTimeout = null
   }
+  h264Direct.disconnect()
   await webrtc.disconnect()
 }
 
@@ -3373,8 +3421,13 @@ onUnmounted(() => {
                   @load="handleVideoLoad"
                   @error="handleVideoError"
                 />
+                <canvas
+                  v-show="videoMode !== 'mjpeg' && useDirectH264"
+                  ref="h264CanvasRef"
+                  class="size-full object-contain pointer-events-none select-none"
+                ></canvas>
                 <video
-                  v-show="videoMode !== 'mjpeg'"
+                  v-show="videoMode !== 'mjpeg' && !useDirectH264"
                   ref="webrtcVideoRef"
                   class="size-full object-contain pointer-events-none transition-opacity ease-out"
                   :class="videoFrameReady ? 'opacity-100 duration-700' : 'opacity-0 duration-150'"
