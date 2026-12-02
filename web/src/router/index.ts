@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { ApiError } from '@/api/request'
 import { useAuthStore } from '@/stores/auth'
-import { markSessionActive, notifySessionEnd } from '@/composables/useSessionGuard'
+import { notifySessionEnd } from '@/composables/useSessionGuard'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -83,7 +83,8 @@ router.beforeEach(async (to, _from, next) => {
 
   }
 
-  if (authStore.isAuthenticated) markSessionActive()
+  // router guard no longer marks active: authStore.isAuthenticated can be stale
+  // after a takeover, which made "重新登录" re-arm the marker and pop again.
   next()
 })
 
