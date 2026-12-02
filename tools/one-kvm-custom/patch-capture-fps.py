@@ -185,6 +185,14 @@ patch("web/src/stores/system.ts", [
         encodedFps: status.fps ?? 0,
         clients: status.clients,""",
     ),
+    (
+        """      targetFps: data.video.fps,
+      clients: stream.value?.clients ?? 0,""",
+        """      targetFps: data.video.fps,
+      captureFps: stream.value?.captureFps ?? 0,
+      encodedFps: stream.value?.encodedFps ?? 0,
+      clients: stream.value?.clients ?? 0,""",
+    ),
 ], marker="captureFps: number")
 
 # ---- 6) 控制台：轮询服务端帧率并显示 ----
