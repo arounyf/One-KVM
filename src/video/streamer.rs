@@ -1317,6 +1317,7 @@ impl Streamer {
             clients: self.mjpeg_handler.client_count(),
             target_fps: config.fps,
             fps,
+            capture_fps: fps,
         }
     }
 
@@ -1561,8 +1562,10 @@ pub struct StreamerStats {
     pub clients: u64,
     /// Target FPS from configuration
     pub target_fps: u32,
-    /// Current actual FPS
+    /// Current actual FPS（MJPEG 模式即采集帧率）
     pub fps: f32,
+    /// 采集层帧率（V4L2 出队计数）
+    pub capture_fps: f32,
 }
 
 fn probe_subdev_signal(

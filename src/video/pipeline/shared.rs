@@ -493,6 +493,8 @@ fn log_encoding_error(
 #[derive(Debug, Clone, Default)]
 pub struct SharedVideoPipelineStats {
     pub current_fps: f32,
+    /// 采集层帧率（V4L2 出队计数，与编码器无关）
+    pub capture_fps: f32,
     pub mjpeg_decoded_frames: u64,
     pub mjpeg_dropped_before_decode: u64,
     pub mjpeg_dropped_pending_capture: u64,
@@ -1416,6 +1418,8 @@ impl SharedVideoPipeline {
 
                 let mut no_subscribers_since: Option<Instant> = None;
                 let mut capture_sequence = 0u64;
+                let mut capture_frames: u32 = 0;
+                let mut capture_fps_start = Instant::now();
                 let grace_period = Duration::from_secs(AUTO_STOP_GRACE_PERIOD_SECS);
                 let mut consecutive_timeouts: u32 = 0;
                 let recovery_policy = CaptureRecoveryPolicy::new(config.control_mode);
@@ -1423,6 +1427,15 @@ impl SharedVideoPipeline {
                 let mut suppressed_capture_errors: HashMap<String, u64> = HashMap::new();
 
                 while pipeline.running_flag.load(Ordering::Acquire) {
+                    // 采集帧率窗口：没有帧进来时也会走到这里，帧率能掉到 0
+                    let capture_elapsed = capture_fps_start.elapsed();
+                    if capture_elapsed >= Duration::from_secs(1) {
+                        pipeline.stats.lock().capture_fps =
+                            capture_frames as f32 / capture_elapsed.as_secs_f32();
+                        capture_frames = 0;
+                        capture_fps_start = Instant::now();
+                    }
+
                     let subscriber_count = pipeline.subscriber_count();
                     if subscriber_count == 0 {
                         if no_subscribers_since.is_none() {
@@ -1705,6 +1718,7 @@ impl SharedVideoPipeline {
                     }
 
                     owned.truncate(frame_size);
+                    capture_frames += 1;
                     capture_sequence = capture_sequence.wrapping_add(1);
                     if pipeline.snapshot_slot.pending() {
                         pipeline.snapshot_slot.publish(&VideoFrame::from_vec(

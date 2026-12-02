@@ -24,6 +24,8 @@ interface StreamState {
   format: string | null
   resolution: [number, number] | null
   targetFps: number
+  captureFps: number
+  encodedFps: number
   clients: number
   streamMode: string  // 'mjpeg' or 'webrtc'
   error: string | null
@@ -298,6 +300,8 @@ export const useSystemStore = defineStore('system', () => {
         format: status.format,
         resolution: status.resolution,
         targetFps: status.target_fps,
+        captureFps: status.capture_fps ?? status.fps ?? 0,
+        encodedFps: status.fps ?? 0,
         clients: status.clients,
         streamMode: modeResp.mode || 'mjpeg',
         error: status.state === 'error' ? 'Stream error' : null,
@@ -358,6 +362,8 @@ export const useSystemStore = defineStore('system', () => {
       format: data.video.format,
       resolution: data.video.resolution,
       targetFps: data.video.fps,
+      captureFps: stream.value?.captureFps ?? 0,
+      encodedFps: stream.value?.encodedFps ?? 0,
       clients: stream.value?.clients ?? 0,
       streamMode: data.video.stream_mode || 'mjpeg',
       error: data.video.error,

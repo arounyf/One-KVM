@@ -643,6 +643,7 @@ impl VideoStreamManager {
             s.target_fps = tgt_fps;
             if let Some(ps) = self.webrtc_streamer.pipeline_stats().await {
                 s.fps = ps.current_fps;
+                s.capture_fps = ps.capture_fps;
             }
             s.clients = self.webrtc_streamer.session_count().await as u64;
         }

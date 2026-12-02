@@ -324,6 +324,7 @@ export const streamApi = {
       clients: number
       target_fps: number
       fps: number
+      capture_fps: number
     }>('/stream/status'),
 
   start: () =>

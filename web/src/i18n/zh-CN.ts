@@ -1080,6 +1080,7 @@ export default {
     fps: '帧率',
     fpsTarget: '目标帧率',
     fpsActual: '实际帧率',
+    fpsEncode: '编码帧率',
     paused: '已暂停',
     backend: '后端',
     currentMode: '当前模式',

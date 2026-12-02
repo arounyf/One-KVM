@@ -192,6 +192,26 @@ watch(
 )
 
 const backendFps = ref(0)
+// 服务端采集层帧率（V4L2 出队计数，USB/CSI/任意编码器通用）
+const serverCaptureFps = ref(0)
+const serverEncodedFps = ref(0)
+const liveFps = computed(() => (serverCaptureFps.value > 0 ? serverCaptureFps.value : backendFps.value))
+
+let serverFpsTimer: ReturnType<typeof setInterval> | undefined
+async function refreshServerFps() {
+  try {
+    const status = await streamApi.status()
+    if (status.state === 'streaming') {
+      serverCaptureFps.value = Number(status.capture_fps ?? 0)
+      serverEncodedFps.value = Number(status.fps ?? 0)
+    } else {
+      serverCaptureFps.value = 0
+      serverEncodedFps.value = 0
+    }
+  } catch {
+    // 轮询失败保持上一次值，避免界面闪烁
+  }
+}
 
 interface ClientStat {
   id: string
@@ -374,13 +394,13 @@ const videoQuickInfo = computed(() => {
   if (!stream?.resolution) return ''
   const resShort = getResolutionShortName(stream.resolution[0], stream.resolution[1])
   if (isMjpegPaused.value) return `${resShort} ${t('statusCard.paused')}`
-  return `${resShort} ${formatFpsValue(backendFps.value)}fps`
+  return `${resShort} ${formatFpsValue(liveFps.value)}fps`
 })
 
 const videoDetails = computed<StatusDetail[]>(() => {
   const stream = systemStore.stream
   if (!stream) return []
-  const receivedFps = backendFps.value
+  const receivedFps = liveFps.value
   const paused = isMjpegPaused.value
 
   const inputFmt = stream.format || 'MJPEG'
@@ -403,6 +423,10 @@ const videoDetails = computed<StatusDetail[]>(() => {
     { label: t('statusCard.fpsTarget'), value: targetFpsValue },
     { label: t('statusCard.fpsActual'), value: actualFpsValue, status: actualStatus },
   ]
+
+  if (videoMode.value !== 'mjpeg' && serverEncodedFps.value > 0) {
+    details.push({ label: t('statusCard.fpsEncode'), value: formatFpsValue(serverEncodedFps.value) })
+  }
 
   if (useDirectH264.value) {
     details.push({ label: 'Bitrate', value: `${h264Direct.stats.value.kbps} kbps` })
@@ -3151,6 +3175,9 @@ onMounted(async () => {
   }, { immediate: true })
 
   await systemStore.startStream().catch(() => {})
+  void refreshServerFps()
+  if (serverFpsTimer) clearInterval(serverFpsTimer)
+  serverFpsTimer = setInterval(() => { void refreshServerFps() }, 1000)
   const initialStreamStatus = await streamApi.status().catch(() => null)
   if (initialStreamStatus) {
     handleStreamStateChanged(initialStreamStatus)
@@ -3189,6 +3216,11 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   deactivateConsoleView()
+
+  if (serverFpsTimer) {
+    clearInterval(serverFpsTimer)
+    serverFpsTimer = undefined
+  }
 
   initialDeviceInfoReceived = false
   initialModeRestoreDone = false

@@ -152,6 +152,7 @@ fn run(
     let mut idle_since: Option<Instant> = None;
     let buffer_pool = Arc::new(FrameBufferPool::new(2)); // allocated only on fallback
     let mut fps_frames = 0u32;
+    let mut capture_frames = 0u32;
     let mut fps_start = Instant::now();
     let errors = LogThrottler::with_secs(5);
 
@@ -352,6 +353,7 @@ fn run(
         match result {
             Ok(Ok(frames)) => {
                 failures = 0;
+                capture_frames += 1;
                 pipeline.notify_state(PipelineStateNotification::streaming(
                     config.resolution,
                     config.input_format,
@@ -417,9 +419,13 @@ fn run(
             }
         }
         if fps_start.elapsed() >= Duration::from_secs(1) {
-            pipeline.stats.lock().current_fps =
-                fps_frames as f32 / fps_start.elapsed().as_secs_f32();
+            let elapsed_secs = fps_start.elapsed().as_secs_f32();
+            let mut stats = pipeline.stats.lock();
+            stats.current_fps = fps_frames as f32 / elapsed_secs;
+            stats.capture_fps = capture_frames as f32 / elapsed_secs;
+            drop(stats);
             fps_frames = 0;
+            capture_frames = 0;
             fps_start = Instant::now();
         }
     }

@@ -1081,6 +1081,7 @@ export default {
     fps: 'FPS',
     fpsTarget: 'Target FPS',
     fpsActual: 'Actual FPS',
+    fpsEncode: 'Encoder FPS',
     paused: 'Paused',
     backend: 'Backend',
     currentMode: 'Current Mode',
