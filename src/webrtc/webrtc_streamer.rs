@@ -1279,6 +1279,17 @@ impl WebRtcStreamer {
         }
     }
 
+    /// Set encoder bitrate directly (kbps), used by direct-mode ABR.
+    pub async fn set_bitrate_kbps(&self, kbps: u32) -> Result<()> {
+        if let Some(ref pipeline) = *self.video_pipeline.read().await {
+            pipeline.set_bitrate_kbps(kbps).await
+        } else {
+            Err(crate::error::AppError::VideoError(
+                "video pipeline not running".to_string(),
+            ))
+        }
+    }
+
     /// Set bitrate using preset
     ///
     /// Note: Hardware encoders (VAAPI, NVENC, etc.) don't support dynamic bitrate changes.
@@ -1403,6 +1414,10 @@ impl crate::video::traits::VideoOutput for WebRtcStreamer {
 
     async fn set_bitrate_preset(&self, preset: BitratePreset) -> Result<()> {
         self.set_bitrate_preset(preset).await
+    }
+
+    async fn set_bitrate_kbps(&self, kbps: u32) -> Result<()> {
+        self.set_bitrate_kbps(kbps).await
     }
 
     async fn request_keyframe(&self) -> Result<()> {

@@ -1,7 +1,7 @@
 import { ref, watch } from 'vue'
 import { OpusDecoder } from 'opus-decoder'
 import { buildWsUrl } from '@/types/websocket'
-import { DIRECT_AV_DELAY_MS, estimateOffsetMs, noteTimestamp } from '@/lib/mediaClock'
+import { estimateOffsetMs, noteTimestamp, playbackDelayMs } from '@/lib/mediaClock'
 
 
 export function useAudioPlayer() {
@@ -109,7 +109,7 @@ export function useAudioPlayer() {
         if (offset === null) {
           when = audioContext.currentTime + 0.02
         } else {
-          const delayMs = ptsMs + offset + DIRECT_AV_DELAY_MS - performance.now()
+          const delayMs = ptsMs + offset + playbackDelayMs() - performance.now()
           if (delayMs < -300) return
           when = audioContext.currentTime + Math.max(0, delayMs / 1000)
         }

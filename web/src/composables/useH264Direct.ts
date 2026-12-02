@@ -9,7 +9,7 @@
 import { onUnmounted, ref, type Ref } from 'vue'
 import { getAudioPlayer } from './useAudioPlayer'
 import { setTransportAudioActive } from './useUnifiedAudio'
-import { DIRECT_AV_DELAY_MS, estimateOffsetMs, noteTimestamp, resetMediaClock } from '@/lib/mediaClock'
+import { bumpPlaybackDelay, estimateOffsetMs, noteTimestamp, playbackDelayMs, resetMediaClock } from '@/lib/mediaClock'
 
 export type H264DirectState = 'idle' | 'connecting' | 'connected' | 'failed'
 export type H264Transport = 'webtransport' | 'websocket'
@@ -29,6 +29,13 @@ const WT_AUDIO_HEADER = 16
 const MSG_VIDEO = 0
 const MSG_AUDIO = 1
 const MSG_CONTROL = 2
+const MSG_KEYFRAME = 3
+const KEYFRAME_HEADER = 17
+const NACK_SWEEP_MS = 15
+const NACK_FIRST_MS = 20
+const NACK_TIMEOUT_MS = 400
+const MAX_NACK_ATTEMPTS = 4
+const KEYFRAME_THROTTLE_MS = 250
 
 export function isWebCodecsAvailable(): boolean {
   return typeof window !== 'undefined' && 'VideoDecoder' in window
@@ -111,9 +118,63 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
   const frameQueue: QueuedFrame[] = []
   let drawRaf: number | null = null
 
+  type WtPart = {
+    total: number
+    parts: (Uint8Array | undefined)[]
+    key: boolean
+    pts: number
+    received: number
+    firstSeen: number
+    nacks: number
+  }
+  let wtReassembly = new Map<number, WtPart>()
+  let nackTimer: number | null = null
+  let lastAudioSeq = -1
+  let lastDecodedPts = -1
+
+  // 自适应码率（ABR）
+  let maxBitrateKbps = 0
+  let targetBitrateKbps = 0
+  let lossFramesWindow = 0
+  let nackCountWindow = 0
+  let nackTotal = 0
+  let lastLossFrames = 0
+  let lastDroppedFrames = 0
+  let stableWindows = 0
+
+  // 诊断用（不影响播放）：浏览器控制台执行 __h264DirectDebug()
+  ;(window as any).__h264DirectDebug = () => ({
+    maxBitrateKbps,
+    targetBitrateKbps,
+    dropped,
+    lossFramesWindow,
+    nackTotal,
+    playbackDelayMs: playbackDelayMs(),
+    lastDroppedFrames,
+    transportAudio: transportAudio.value,
+  })
+
+  function sendControl(message: unknown) {
+    if (!wtWriter) return
+    try {
+      const json = new TextEncoder().encode(JSON.stringify(message))
+      const buffer = new Uint8Array(1 + json.length)
+      buffer[0] = MSG_CONTROL
+      buffer.set(json, 1)
+      void wtWriter.write(buffer).catch(() => {})
+    } catch {
+      /* ignore */
+    }
+  }
+
+  let lastKeyframeAt = -KEYFRAME_THROTTLE_MS
+
   function requestKeyframe() {
+    const now = performance.now()
+    if (now - lastKeyframeAt < KEYFRAME_THROTTLE_MS) return
+    lastKeyframeAt = now
     if (wtWriter) {
-      wtWriter.write(new TextEncoder().encode('K')).catch(() => {})
+      sendControl({ t: 'keyframe' })
       return
     }
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -152,7 +213,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     while (frameQueue.length) {
       const head = frameQueue[0]
       if (!head) break
-      if (head.ptsMs + offset + DIRECT_AV_DELAY_MS <= now + 2) {
+      if (head.ptsMs + offset + playbackDelayMs() <= now + 2) {
         if (due) due.frame.close()
         due = frameQueue.shift() ?? null
       } else {
@@ -171,6 +232,11 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
   function drawFrame(frame: VideoFrame) {
     const ptsMs = frame.timestamp / 1000
     noteTimestamp(ptsMs)
+    const offset = estimateOffsetMs()
+    if (offset !== null) {
+      const late = performance.now() - (ptsMs + offset)
+      if (late > 15) bumpPlaybackDelay(late + 40)
+    }
     frameQueue.push({ frame, ptsMs })
     if (frameQueue.length > 8) {
       frameQueue.shift()?.frame.close()
@@ -212,6 +278,10 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
 
   function handleFrame(key: boolean, pts: number, data: Uint8Array) {
     noteTimestamp(pts / 1000)
+    // 同一帧可能同时从可靠流和 datagram 到达：按 PTS 去重；
+    // 但解码链已断（needKeyframe）时允许迟到的关键帧
+    if (!key && pts <= lastDecodedPts) return
+    if (key && pts <= lastDecodedPts && !needKeyframe) return
     if (!decoder) {
       if (!key) return
       ensureDecoder(data)
@@ -239,6 +309,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
           data,
         }),
       )
+      lastDecodedPts = pts
       bytesWindow += data.byteLength
       framesWindow += 1
     } catch {
@@ -266,6 +337,35 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
       bytesWindow = 0
       framesWindow = 0
       windowStart = now
+
+      // ABR：丢包 -> 每秒减半；连续 2 秒无丢包 -> 每秒 ×1.5 回升
+      if (maxBitrateKbps > 0 && targetBitrateKbps > 0) {
+        const lost = lossFramesWindow - lastLossFrames
+        const nacks = nackCountWindow
+        lastLossFrames = lossFramesWindow
+        lastDroppedFrames = stats.value.dropped
+        nackCountWindow = 0
+
+        let next = targetBitrateKbps
+        if (lost > 0) {
+          next = Math.max(300, Math.round(targetBitrateKbps * 0.5))
+          stableWindows = 0
+        } else if (nacks > 8) {
+          // 重传放大：适度降码率，帧更小 -> 丢片更少、补齐更快
+          next = Math.max(300, Math.round(targetBitrateKbps * 0.7))
+          stableWindows = 0
+        } else {
+          stableWindows += 1
+          if (stableWindows >= 2) {
+            next = Math.min(maxBitrateKbps, Math.round(targetBitrateKbps * 1.5))
+            stableWindows = 0
+          }
+        }
+        if (next !== targetBitrateKbps) {
+          targetBitrateKbps = next
+          sendControl({ t: 'bitrate', kbps: next })
+        }
+      }
     }, 1000)
   }
 
@@ -279,13 +379,102 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     }
   }
 
+  async function readKeyframeStream(stream: ReadableStream<Uint8Array>) {
+    const reader = stream.getReader()
+    const parts: Uint8Array[] = []
+    let total = 0
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        if (value) {
+          parts.push(value)
+          total += value.byteLength
+        }
+      }
+    } catch {
+      return
+    }
+    if (total < KEYFRAME_HEADER) return
+    const data = new Uint8Array(total)
+    let offset = 0
+    for (const part of parts) {
+      data.set(part, offset)
+      offset += part.byteLength
+    }
+    if (data[0] !== MSG_KEYFRAME) return
+    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength)
+    const pts = Number(dv.getBigInt64(5))
+    const length = dv.getUint32(13)
+    if (length === 0 || KEYFRAME_HEADER + length > data.byteLength) return
+    handleFrame(true, pts, data.subarray(KEYFRAME_HEADER, KEYFRAME_HEADER + length))
+  }
+
+  async function readKeyframeStreams() {
+    if (!wt) return
+    const reader = wt.incomingUnidirectionalStreams.getReader()
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        if (value) void readKeyframeStream(value)
+      }
+    } catch {
+      /* closed */
+    }
+  }
+
+  function sweepNack() {
+    const now = performance.now()
+    for (const [seq, entry] of wtReassembly) {
+      if (entry.received === entry.total) continue
+      // 该帧已经通过可靠流/其他路径解码：冗余 datagram 副本直接丢弃
+      if (entry.pts <= lastDecodedPts) {
+        wtReassembly.delete(seq)
+        continue
+      }
+      const age = now - entry.firstSeen
+      if (age > NACK_TIMEOUT_MS) {
+        // 参考链已断：丢掉这一帧，立刻要关键帧
+        wtReassembly.delete(seq)
+        dropped += 1
+        lossFramesWindow += 1
+        stats.value.dropped = dropped
+        needKeyframe = true
+        requestKeyframe()
+        continue
+      }
+      if (age > NACK_FIRST_MS && entry.nacks < MAX_NACK_ATTEMPTS) {
+        const missing: number[] = []
+        for (let i = 0; i < entry.total; i++) {
+          if (!entry.parts[i]) missing.push(i)
+        }
+        if (missing.length) {
+          entry.nacks += 1
+          nackCountWindow += 1
+          nackTotal += 1
+          sendControl({ t: 'nack', seq, idx: missing })
+        }
+      }
+    }
+  }
+
+  function startNackSweep() {
+    if (nackTimer !== null) return
+    nackTimer = window.setInterval(sweepNack, NACK_SWEEP_MS)
+  }
+
+  function stopNackSweep() {
+    if (nackTimer !== null) {
+      window.clearInterval(nackTimer)
+      nackTimer = null
+    }
+    wtReassembly.clear()
+  }
+
   async function readDatagrams() {
     if (!wt) return
     const reader = wt.datagrams.readable.getReader()
-    const reassembly = new Map<
-      number,
-      { total: number; parts: (Uint8Array | undefined)[]; key: boolean; pts: number; received: number }
-    >()
     try {
       while (true) {
         const { value, done } = await reader.read()
@@ -296,6 +485,9 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
         if (type === MSG_AUDIO) {
           if (value.byteLength <= WT_AUDIO_HEADER) continue
           const audioView = new DataView(value.buffer, value.byteOffset, value.byteLength)
+          const seq = audioView.getUint32(1)
+          if (seq === lastAudioSeq) continue
+          lastAudioSeq = seq
           const ptsUs = Number(audioView.getBigInt64(5))
           if (!transportAudio.value) {
             transportAudio.value = true
@@ -304,7 +496,18 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
           getAudioPlayer().pushDirectPacket(value.subarray(WT_AUDIO_HEADER), ptsUs)
           continue
         }
-        if (type === MSG_CONTROL) continue
+        if (type === MSG_CONTROL) {
+          try {
+            const message = JSON.parse(new TextDecoder().decode(value.subarray(1)))
+            if (message?.t === 'maxbitrate' && Number(message.kbps) > 0) {
+              maxBitrateKbps = Number(message.kbps)
+              if (targetBitrateKbps === 0) targetBitrateKbps = maxBitrateKbps
+            }
+          } catch {
+            /* ignore */
+          }
+          continue
+        }
         if (type !== MSG_VIDEO || value.byteLength <= WT_VIDEO_HEADER) continue
 
         const dv = new DataView(value.buffer, value.byteOffset, value.byteLength)
@@ -315,10 +518,18 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
         const pts = Number(dv.getBigInt64(13))
         const chunk = value.subarray(WT_VIDEO_HEADER)
 
-        let entry = reassembly.get(seq)
+        let entry = wtReassembly.get(seq)
         if (!entry) {
-          entry = { total, parts: new Array(total), key, pts, received: 0 }
-          reassembly.set(seq, entry)
+          entry = {
+            total,
+            parts: new Array(total),
+            key,
+            pts,
+            received: 0,
+            firstSeen: performance.now(),
+            nacks: 0,
+          }
+          wtReassembly.set(seq, entry)
         }
         if (!entry.parts[index]) {
           entry.parts[index] = chunk
@@ -334,12 +545,12 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
             data.set(part, offset)
             offset += part.length
           }
-          reassembly.delete(seq)
+          wtReassembly.delete(seq)
           handleFrame(entry.key, entry.pts, data)
         }
-        if (reassembly.size > 64) {
-          const oldest = reassembly.keys().next().value
-          if (oldest !== undefined) reassembly.delete(oldest)
+        if (wtReassembly.size > 64) {
+          const oldest = wtReassembly.keys().next().value
+          if (oldest !== undefined) wtReassembly.delete(oldest)
         }
       }
     } catch {
@@ -363,7 +574,9 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
       await wt.ready
       wtWriter = wt.datagrams.writable.getWriter()
       await wtWriter.write(new TextEncoder().encode(token.token))
+      startNackSweep()
       void readDatagrams()
+      void readKeyframeStreams()
       stats.value.transport = 'webtransport'
       return true
     } catch (error) {
@@ -478,7 +691,18 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
       cancelAnimationFrame(drawRaf)
       drawRaf = null
     }
+    stopNackSweep()
     resetMediaClock()
+    lastAudioSeq = -1
+    lastDecodedPts = -1
+    maxBitrateKbps = 0
+    targetBitrateKbps = 0
+    lossFramesWindow = 0
+    nackCountWindow = 0
+    nackTotal = 0
+    lastLossFrames = 0
+    lastDroppedFrames = 0
+    stableWindows = 0
     transportAudio.value = false
     setTransportAudioActive(false)
     state.value = 'idle'

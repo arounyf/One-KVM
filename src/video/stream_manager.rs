@@ -660,6 +660,19 @@ impl VideoStreamManager {
         self.streamer.is_streaming().await
     }
 
+    /// Set the shared encoder bitrate directly (kbps), used by direct-mode ABR.
+    pub async fn set_video_bitrate_kbps(&self, kbps: u32) -> Result<()> {
+        self.webrtc_streamer.set_bitrate_kbps(kbps).await
+    }
+
+    /// Current configured bitrate preset in kbps (upper bound for ABR).
+    pub async fn video_bitrate_kbps(&self) -> Option<u32> {
+        self.webrtc_streamer
+            .get_pipeline_config()
+            .await
+            .map(|config| config.bitrate_preset.bitrate_kbps())
+    }
+
     /// Pipeline start on the shared process clock (microseconds).
     pub async fn video_start_abs_us(&self) -> Option<i64> {
         self.webrtc_streamer.pipeline_start_abs_us().await

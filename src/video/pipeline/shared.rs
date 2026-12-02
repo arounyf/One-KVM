@@ -293,6 +293,10 @@ enum PipelineCmd {
     SetBitrate {
         preset: crate::video::codec::BitratePreset,
     },
+    /// 直接码率（kbps），用于直连 ABR
+    SetBitrateRaw {
+        kbps: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -733,33 +737,32 @@ impl SharedVideoPipeline {
     }
 
     fn apply_cmd(&self, state: &mut EncoderThreadState, cmd: PipelineCmd) -> Result<()> {
-        match cmd {
+        let (bitrate_kbps, gop_size) = match cmd {
             PipelineCmd::SetBitrate { preset } => {
-                let bitrate_kbps = preset.bitrate_kbps();
-                #[cfg(feature = "rkmpp")]
-                if state.ffmpeg_hw_enabled {
-                    if let Some(ref mut pipeline) = state.ffmpeg_hw_pipeline {
-                        pipeline
-                            .reconfigure(bitrate_kbps as i32, preset.gop_size(state.fps) as i32)
-                            .map_err(|e| {
-                                let detail = if e.is_empty() {
-                                    ffmpeg_hw_last_error()
-                                } else {
-                                    e
-                                };
-                                AppError::VideoError(format!(
-                                    "FFmpeg HW reconfigure failed: {}",
-                                    detail
-                                ))
-                            })?;
-                        return Ok(());
-                    }
-                }
-
-                if let Some(ref mut encoder) = state.encoder {
-                    encoder.set_bitrate(bitrate_kbps)?;
-                }
+                (preset.bitrate_kbps(), preset.gop_size(state.fps))
             }
+            PipelineCmd::SetBitrateRaw { kbps } => (kbps.max(256), state.fps.max(1)),
+        };
+
+        #[cfg(feature = "rkmpp")]
+        if state.ffmpeg_hw_enabled {
+            if let Some(ref mut pipeline) = state.ffmpeg_hw_pipeline {
+                pipeline
+                    .reconfigure(bitrate_kbps as i32, gop_size as i32)
+                    .map_err(|e| {
+                        let detail = if e.is_empty() {
+                            ffmpeg_hw_last_error()
+                        } else {
+                            e
+                        };
+                        AppError::VideoError(format!("FFmpeg HW reconfigure failed: {}", detail))
+                    })?;
+                return Ok(());
+            }
+        }
+
+        if let Some(ref mut encoder) = state.encoder {
+            encoder.set_bitrate(bitrate_kbps)?;
         }
         Ok(())
     }
@@ -2104,6 +2107,13 @@ impl SharedVideoPipeline {
     pub async fn set_bitrate(&self, bitrate_kbps: u32) -> Result<()> {
         let preset = crate::video::codec::BitratePreset::from_kbps(bitrate_kbps);
         self.set_bitrate_preset(preset).await
+    }
+
+    /// Set encoder bitrate directly (kbps), bypassing preset bucketing.
+    pub async fn set_bitrate_kbps(&self, bitrate_kbps: u32) -> Result<()> {
+        let kbps = bitrate_kbps.clamp(256, 20000);
+        self.send_cmd(PipelineCmd::SetBitrateRaw { kbps });
+        Ok(())
     }
 
     /// Get current config

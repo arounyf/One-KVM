@@ -13,14 +13,14 @@
 //!
 //! token 仍是会话建立后的第一条 datagram。`K` 兼容旧的关键帧请求。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::Json;
 use base64::Engine as _;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{debug, info, warn};
 use wtransport::endpoint::IncomingSession;
@@ -29,6 +29,7 @@ use wtransport::{Endpoint, Identity, ServerConfig};
 use crate::state::AppState;
 use crate::utils::clock;
 use crate::video::codec::registry::VideoEncoderType;
+use crate::video::pipeline::EncodedVideoFrame;
 
 static CERT_HASH_B64: OnceLock<String> = OnceLock::new();
 static TOKENS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
@@ -42,6 +43,8 @@ const AUDIO_HEADER: usize = 16;
 const MSG_VIDEO: u8 = 0;
 const MSG_AUDIO: u8 = 1;
 const MSG_CONTROL: u8 = 2;
+const MSG_KEYFRAME: u8 = 3;
+const MAX_RETAINED_FRAMES: usize = 16;
 
 fn tokens() -> &'static Mutex<HashMap<String, Instant>> {
     TOKENS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -147,6 +150,73 @@ fn video_header(seq: u32, index: u16, total: u16, key: bool, pts_us: i64) -> Vec
     buffer
 }
 
+#[derive(Deserialize)]
+struct ControlMessage {
+    #[serde(default)]
+    t: String,
+    #[serde(default)]
+    seq: u32,
+    #[serde(default)]
+    idx: Vec<u16>,
+    #[serde(default)]
+    kbps: u32,
+}
+
+fn send_video_fragments(
+    connection: &wtransport::Connection,
+    seq: u32,
+    key: bool,
+    pts_us: i64,
+    data: &[u8],
+    duplicate: bool,
+) -> bool {
+    let total = data.len().div_ceil(FRAGMENT_SIZE);
+    if total == 0 || total > u16::MAX as usize {
+        return true;
+    }
+    for index in 0..total {
+        let start = index * FRAGMENT_SIZE;
+        let end = ((index + 1) * FRAGMENT_SIZE).min(data.len());
+        let mut buffer = video_header(seq, index as u16, total as u16, key, pts_us);
+        buffer.extend_from_slice(&data[start..end]);
+        if connection.send_datagram(buffer.clone()).is_err() {
+            return false;
+        }
+        if duplicate && connection.send_datagram(buffer).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+fn resend_video_fragments(
+    connection: &wtransport::Connection,
+    seq: u32,
+    key: bool,
+    pts_us: i64,
+    data: &[u8],
+    indexes: &[u16],
+) -> bool {
+    let total = data.len().div_ceil(FRAGMENT_SIZE);
+    for &index in indexes {
+        let index = index as usize;
+        if index >= total {
+            continue;
+        }
+        let start = index * FRAGMENT_SIZE;
+        let end = ((index + 1) * FRAGMENT_SIZE).min(data.len());
+        let mut buffer = video_header(seq, index as u16, total as u16, key, pts_us);
+        buffer.extend_from_slice(&data[start..end]);
+        if connection.send_datagram(buffer.clone()).is_err() {
+            return false;
+        }
+        if connection.send_datagram(buffer).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
 fn audio_packet(seq: u64, pts_us: i64, duration_ms: u32, data: &[u8]) -> Vec<u8> {
     let mut buffer = Vec::with_capacity(AUDIO_HEADER + data.len());
     buffer.push(MSG_AUDIO);
@@ -203,7 +273,23 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
         audio_rx.is_some()
     );
 
+    // 告知客户端当前编码预设的码率上限（ABR 起点/上限）
+    if let Some(max_kbps) = state.stream_manager.video_bitrate_kbps().await {
+        let json = serde_json::json!({ "t": "maxbitrate", "kbps": max_kbps }).to_string();
+        let mut buffer = vec![MSG_CONTROL];
+        buffer.extend_from_slice(json.as_bytes());
+        let _ = connection.send_datagram(buffer);
+        info!("webtransport: session {session_id} max bitrate {max_kbps} kbps");
+    } else {
+        warn!("webtransport: session {session_id} has no bitrate config for ABR");
+    }
+
     let fallback_origin = AtomicI64::new(0);
+    // (seq, absolute pts_us, frame) 保留最近若干帧用于 NACK 重传
+    let mut retained: VecDeque<(u32, i64, Arc<EncodedVideoFrame>)> = VecDeque::new();
+    // 最近收到过 NACK：在这段时间内关键帧分片也发两份
+    let mut lossy_until: Option<Instant> = None;
+    let mut nack_count = 0u64;
 
     loop {
         tokio::select! {
@@ -216,10 +302,48 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
                             continue;
                         }
                         if payload.first() == Some(&MSG_CONTROL) {
-                            let text = String::from_utf8_lossy(&payload[1..]);
-                            let is_keyframe = text.contains("keyframe") || text.contains("\"k\"");
-                            if is_keyframe {
-                                let _ = state.stream_manager.request_keyframe().await;
+                            if let Ok(message) =
+                                serde_json::from_slice::<ControlMessage>(&payload[1..])
+                            {
+                                match message.t.as_str() {
+                                    "keyframe" | "k" => {
+                                        lossy_until =
+                                            Some(Instant::now() + Duration::from_secs(5));
+                                        let _ =
+                                            state.stream_manager.request_keyframe().await;
+                                    }
+                                    "bitrate" => {
+                                        let kbps = message.kbps.clamp(256, 20000);
+                                        info!("webtransport: ABR bitrate -> {kbps} kbps");
+                                        if let Err(error) = state
+                                            .stream_manager
+                                            .set_video_bitrate_kbps(kbps)
+                                            .await
+                                        {
+                                            debug!(
+                                                "webtransport: set bitrate {kbps} failed: {error}"
+                                            );
+                                        }
+                                    }
+                                    "nack" => {
+                                        nack_count += 1;
+                                        lossy_until = Some(Instant::now() + Duration::from_secs(5));
+                                        if let Some((_, pts_us, frame)) = retained
+                                            .iter()
+                                            .find(|(seq, _, _)| *seq == message.seq)
+                                        {
+                                            let _ = resend_video_fragments(
+                                                &connection,
+                                                message.seq,
+                                                frame.is_keyframe,
+                                                *pts_us,
+                                                &frame.data,
+                                                &message.idx,
+                                            );
+                                        }
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                     }
@@ -255,19 +379,49 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
                 };
                 let pts_us = origin.saturating_add(frame.pts_ms.saturating_mul(1000));
 
-                let mut ok = true;
-                for index in 0..total {
-                    let start = index * FRAGMENT_SIZE;
-                    let end = ((index + 1) * FRAGMENT_SIZE).min(data.len());
-                    let mut buffer = video_header(seq, index as u16, total as u16, key, pts_us);
-                    buffer.extend_from_slice(&data[start..end]);
-                    if connection.send_datagram(buffer).is_err() {
-                        ok = false;
-                        break;
+                if key {
+                    // 丢包期间：IDR 同时走 datagram（双份）和可靠流，谁先齐先解
+                    let lossy = lossy_until
+                        .map(|until| until > Instant::now())
+                        .unwrap_or(false);
+                    if lossy {
+                        let _ =
+                            send_video_fragments(&connection, seq, true, pts_us, data, true);
+                        retained.push_back((seq, pts_us, frame.clone()));
+                        while retained.len() > MAX_RETAINED_FRAMES {
+                            retained.pop_front();
+                        }
                     }
+                    // 关键帧流写独立 task：丢包时 QUIC 流控会长时间 await，
+                    // 不能卡住主循环（否则 P 帧 datagram 全被堵住）
+                    let keyframe_connection = connection.clone();
+                    let keyframe_data = frame.data.clone();
+                    let keyframe_len = data.len() as u32;
+                    tokio::spawn(async move {
+                        if let Ok(opening) = keyframe_connection.open_uni().await {
+                            if let Ok(mut stream) = opening.await {
+                                let mut header = Vec::with_capacity(17);
+                                header.push(MSG_KEYFRAME);
+                                header.extend_from_slice(&seq.to_be_bytes());
+                                header.extend_from_slice(&pts_us.to_be_bytes());
+                                header.extend_from_slice(&keyframe_len.to_be_bytes());
+                                if stream.write_all(&header).await.is_ok()
+                                    && stream.write_all(&keyframe_data).await.is_ok()
+                                {
+                                    let _ = stream.finish().await;
+                                }
+                            }
+                        }
+                    });
+                    continue;
                 }
-                if !ok {
+                let duplicate_key = false;
+                if !send_video_fragments(&connection, seq, key, pts_us, data, duplicate_key) {
                     break;
+                }
+                retained.push_back((seq, pts_us, frame.clone()));
+                while retained.len() > MAX_RETAINED_FRAMES {
+                    retained.pop_front();
                 }
             }
             audio = async {
@@ -284,6 +438,9 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
                             frame.duration_ms,
                             &frame.data,
                         );
+                        // 发三份，客户端按 seq 去重；20% 丢包下丢音频概率 0.8%
+                        let _ = connection.send_datagram(packet.clone());
+                        let _ = connection.send_datagram(packet.clone());
                         let _ = connection.send_datagram(packet);
                     }
                     None => {
@@ -294,5 +451,5 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
         }
     }
 
-    info!("webtransport: session {session_id} ended");
+    info!("webtransport: session {session_id} ended (nacks={nack_count})");
 }
