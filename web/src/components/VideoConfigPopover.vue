@@ -236,74 +236,55 @@ interface EncoderOption {
   name: string
   backendName: string
   hardware: boolean
-  available: boolean
-  browserUnsupported: boolean
 }
 
-// 全部 编码器 × 后端 组合(不可用的也展示,便于了解支持范围)
+// 设置页选定的后端;为 auto 时不限
+const fixedBackend = computed(() => {
+  const id = currentEncoderBackend.value || 'auto'
+  if (id === 'auto') return null
+  return backends.value.find(backend => backend.id === id) || null
+})
+
+// 首页只列当前可用、且满足设置页后端筛选的编码器
 const encoderOptions = computed<EncoderOption[]>(() => {
   const allowed = constraints.value?.allowed_codecs
   const options: EncoderOption[] = []
   const directMode = displayMode.value === 'direct'
+  const backend = fixedBackend.value
 
   for (const codec of codecs.value) {
     if (codec.id === 'mjpeg') continue
     if (allowed?.length && !allowed.includes(codec.id)) continue
+    if (backend && !backend.supported_formats.includes(codec.id)) continue
+
     const browserOk = isBrowserSupported(codec.id)
     const directBlocked = directMode && codec.id !== 'h264'
+    const backendOk = !backend || backend.available !== false
+    if (!codec.available || !browserOk || directBlocked || !backendOk) continue
 
     options.push({
-      value: `${codec.id}:auto`,
+      value: codec.id,
       codecId: codec.id as VideoMode,
-      backendId: 'auto',
+      backendId: backend?.id ?? 'auto',
       name: codec.name,
-      backendName: t('actionbar.backendAuto'),
-      hardware: codec.hardware,
-      available: codec.available && browserOk && !directBlocked,
-      browserUnsupported: !browserOk,
+      backendName: backend ? backend.name : t('actionbar.backendAuto'),
+      hardware: backend ? backend.is_hardware : codec.hardware,
     })
-
-    for (const backend of backends.value) {
-      if (!backend.supported_formats.includes(codec.id)) continue
-      options.push({
-        value: `${codec.id}:${backend.id}`,
-        codecId: codec.id as VideoMode,
-        backendId: backend.id,
-        name: codec.name,
-        backendName: backend.name,
-        hardware: backend.is_hardware,
-        available: codec.available && backend.available !== false && browserOk && !directBlocked,
-        browserUnsupported: !browserOk,
-      })
-    }
   }
-  // 首页只展示当前可用的编码器;不可用的后端/编码器留给设置页展示
-  return options.filter(option => option.available)
+  return options
 })
 
-const selectedEncoderValue = computed(() => {
-  const backend = currentEncoderBackend.value || 'auto'
-  return `${props.videoMode}:${backend}`
-})
-
+const selectedEncoderValue = computed(() => props.videoMode)
 const selectedEncoderOption = computed(
   () => encoderOptions.value.find(option => option.value === selectedEncoderValue.value) || null,
 )
 
 async function handleEncoderChange(value: unknown) {
-  const text = String(value ?? '')
-  const [codecId, backendId] = text.split(':')
-  if (!codecId || !backendId) return
+  const codecId = String(value ?? '')
+  if (!codecId) return
   if (isRtspCodecLocked.value) {
     toast.warning(codecLockMessage.value)
     return
-  }
-  if (backendId !== (currentEncoderBackend.value || 'auto')) {
-    try {
-      await configStore.updateStream({ encoder: backendId as any })
-    } catch {
-      /* ignore */
-    }
   }
   handleVideoModeChange(codecId)
 }
@@ -652,10 +633,9 @@ watch(
                 <div v-if="selectedEncoderOption" class="flex items-center gap-1.5 truncate">
                   <span class="truncate">{{ selectedEncoderOption.name }}</span>
                   <span
+                    v-if="fixedBackend"
                     class="text-[10px] px-1 py-0.5 rounded shrink-0"
-                    :class="selectedEncoderOption.available
-                      ? (selectedEncoderOption.hardware ? 'bg-info/10 text-info' : 'bg-warning/10 text-warning')
-                      : 'bg-muted text-muted-foreground'"
+                    :class="selectedEncoderOption.hardware ? 'bg-info/10 text-info' : 'bg-warning/10 text-warning'"
                   >
                     {{ selectedEncoderOption.backendName }}
                   </span>
@@ -667,22 +647,16 @@ watch(
                   v-for="option in encoderOptions"
                   :key="option.value"
                   :value="option.value"
-                  :disabled="!option.available"
-                  :class="['text-xs', { 'opacity-50': !option.available }]"
+                  class="text-xs"
                 >
                   <div class="flex items-center gap-2">
                     <span>{{ option.name }}</span>
                     <span
+                      v-if="fixedBackend"
                       class="text-[10px] px-1.5 py-0.5 rounded"
                       :class="option.hardware ? 'bg-info/10 text-info' : 'bg-warning/10 text-warning'"
                     >
                       {{ option.backendName }}
-                    </span>
-                    <span v-if="!option.available" class="text-[10px] text-muted-foreground">
-                      ({{ t('actionbar.encoderUnavailable') }})
-                    </span>
-                    <span v-else-if="option.browserUnsupported" class="text-[10px] text-muted-foreground">
-                      ({{ t('actionbar.browserUnsupported') }})
                     </span>
                   </div>
                 </SelectItem>
