@@ -288,6 +288,7 @@ export default {
     deviceSettings: 'Device Settings',
     videoMode: 'Mode',
     codec: 'Encoder',
+    encoderUnavailable: 'Unavailable on this platform',
     modeDirect: 'Direct H.264',
     videoModeTransportHint: 'MJPEG for compatibility; WebRTC for public internet; Direct H.264 over 443 without relay',
     videoRotation: 'Rotation',

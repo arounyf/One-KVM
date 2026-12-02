@@ -103,6 +103,35 @@ pub enum EncoderBackend {
 }
 
 impl EncoderBackend {
+    /// 全部后端(用于前端展示“支持哪些编码器”,与实际硬件探测无关)
+    pub fn all() -> &'static [EncoderBackend] {
+        &[
+            EncoderBackend::Vaapi,
+            EncoderBackend::Nvenc,
+            EncoderBackend::Qsv,
+            EncoderBackend::Amf,
+            EncoderBackend::Rkmpp,
+            EncoderBackend::V4l2m2m,
+            EncoderBackend::Allwinner,
+            EncoderBackend::Software,
+        ]
+    }
+
+    /// 各后端理论上支持的编码格式
+    pub fn static_formats(&self) -> &'static [VideoEncoderType] {
+        use VideoEncoderType::*;
+        match self {
+            EncoderBackend::Vaapi => &[H264, H265, VP8, VP9],
+            EncoderBackend::Nvenc => &[H264, H265],
+            EncoderBackend::Qsv => &[H264, H265],
+            EncoderBackend::Amf => &[H264, H265],
+            EncoderBackend::Rkmpp => &[H264, H265],
+            EncoderBackend::V4l2m2m => &[H264, H265],
+            EncoderBackend::Allwinner => &[H264, H265],
+            EncoderBackend::Software => &[H264, H265, VP8, VP9],
+        }
+    }
+
     /// Detect backend from codec name
     pub fn from_codec_name(name: &str) -> Self {
         if name.contains("vaapi") {

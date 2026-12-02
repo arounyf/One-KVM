@@ -126,13 +126,11 @@ int linux_support_v4l2m2m() {
     return !out->empty();
   };
 
+  // 默认允许探测 V4L2 M2M;只有显式设置 ONE_KVM_V4L2M2M_ALLOW=0 才关闭。
   auto v4l2m2m_allowed = []() -> bool {
     const char *env = std::getenv("ONE_KVM_V4L2M2M_ALLOW");
     if (env == nullptr) {
-      return false;
-    }
-    if (env[0] == '\0') {
-      return false;
+      return true;
     }
     return std::strcmp(env, "0") != 0;
   };

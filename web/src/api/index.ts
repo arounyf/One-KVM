@@ -265,6 +265,7 @@ export interface EncoderBackendInfo {
   name: string
   is_hardware: boolean
   supported_formats: string[]
+  available?: boolean
 }
 
 export interface AvailableCodecsResponse {

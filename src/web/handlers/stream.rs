@@ -216,7 +216,7 @@ pub struct VideoCodecInfo {
 /// Encoder backend info
 #[derive(Serialize)]
 pub struct EncoderBackendInfo {
-    /// Backend identifier (vaapi, nvenc, qsv, amf, rkmpp, v4l2m2m, software)
+    /// Backend identifier (vaapi, nvenc, qsv, amf, rkmpp, v4l2m2m, allwinner, software)
     pub id: String,
     /// Display name
     pub name: String,
@@ -224,6 +224,8 @@ pub struct EncoderBackendInfo {
     pub is_hardware: bool,
     /// Supported video formats (h264, h265, vp8, vp9)
     pub supported_formats: Vec<String>,
+    /// 当前平台是否真的可用(仅用于展示,不隐藏)
+    pub available: bool,
 }
 
 /// Available codecs response
@@ -330,21 +332,30 @@ pub async fn stream_codecs_list() -> Json<AvailableCodecsResponse> {
     let registry = EncoderRegistry::global();
 
     // Build backends list
+    let detected = registry.available_backends();
     let mut backends = Vec::new();
-    for backend in registry.available_backends() {
-        let formats = registry.formats_for_backend(backend);
-        let format_ids: Vec<String> = formats
+    for backend in crate::video::codec::registry::EncoderBackend::all() {
+        let mut format_ids: Vec<String> = backend
+            .static_formats()
             .iter()
             .copied()
             .map(crate::video::codec_constraints::encoder_codec_to_id)
             .map(String::from)
             .collect();
+        // 探测到的格式优先(并集)
+        for format in registry.formats_for_backend(*backend) {
+            let id = crate::video::codec_constraints::encoder_codec_to_id(format);
+            if !format_ids.iter().any(|existing| existing == id) {
+                format_ids.push(id.to_string());
+            }
+        }
 
         backends.push(EncoderBackendInfo {
             id: format!("{:?}", backend).to_lowercase(),
             name: backend.display_name().to_string(),
             is_hardware: backend.is_hardware(),
             supported_formats: format_ids,
+            available: detected.contains(backend),
         });
     }
 

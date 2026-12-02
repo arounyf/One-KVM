@@ -120,12 +120,6 @@ const videoParamWarningMessage = computed(() => {
 })
 const isCodecLocked = computed(() => !!codecLockMessage.value)
 
-const isCodecOptionDisabled = (codecId: string): boolean => {
-  if (!isBrowserSupported(codecId)) return true
-  if (isRustdeskWebrtcLocked.value && codecId === 'mjpeg') return true
-  return false
-}
-
 // Browser supported codecs (WebRTC receive capabilities)
 const browserSupportedCodecs = ref<Set<string>>(new Set())
 
@@ -182,20 +176,6 @@ const isFormatUnsupported = (formatName: string): boolean =>
   getFormatState(formatName) === 'unsupported'
 
 // Translate backend name for display
-const translateBackendName = (backend: string | undefined): string => {
-  if (!backend) return ''
-  // Translate known backend names
-  const lowerBackend = backend.toLowerCase()
-  if (lowerBackend === 'software') {
-    return t('actionbar.backendSoftware')
-  }
-  if (lowerBackend === 'auto') {
-    return t('actionbar.backendAuto')
-  }
-  // Hardware backends (VAAPI, V4L2 M2M, etc.) keep original names
-  return backend
-}
-
 const selectedDevice = ref<string>('')
 const selectedFormat = ref<string>('')
 const selectedResolution = ref<string>('')
@@ -241,46 +221,6 @@ const currentConfig = computed(() => ({
 const buttonText = computed(() => t('actionbar.videoConfig'))
 const videoRotationOptions: VideoRotation[] = [0, 90, 180, 270]
 
-// Available codecs for selection (filtered by backend support and enriched with backend info)
-const availableCodecs = computed(() => {
-  const allAvailable = codecs.value.filter(c => c.available)
-
-  // Auto mode: show all available with their best (hardware-preferred) backend
-  if (currentEncoderBackend.value === 'auto') {
-    return allAvailable
-  }
-
-  // Specific backend: filter by supported formats and override backend info
-  const backend = backends.value.find(b => b.id === currentEncoderBackend.value)
-  if (!backend) return allAvailable
-
-  const backendFiltered = allAvailable
-    .filter(codec => {
-      // MJPEG is always available (doesn't require encoder)
-      if (codec.id === 'mjpeg') return true
-      // Check if codec format is supported by the configured backend
-      return backend.supported_formats.includes(codec.id)
-    })
-    .map(codec => {
-      // For MJPEG, keep original info
-      if (codec.id === 'mjpeg') return codec
-
-      // Override backend info for WebRTC codecs based on selected backend
-      return {
-        ...codec,
-        hardware: backend.is_hardware,
-        backend: backend.name,
-      }
-    })
-
-  const allowed = constraints.value?.allowed_codecs
-  if (!allowed || allowed.length === 0) {
-    return backendFiltered
-  }
-
-  return backendFiltered.filter(codec => allowed.includes(codec.id))
-})
-
 const availableFormatOptions = computed(() => {
   return availableFormats.value.map(format => ({
     ...format,
@@ -289,10 +229,83 @@ const availableFormatOptions = computed(() => {
   }))
 })
 
-const selectedCodecInfo = computed(() => {
-  const codec = availableCodecs.value.find(c => c.id === props.videoMode)
-  return codec || null
+interface EncoderOption {
+  value: string
+  codecId: VideoMode
+  backendId: string
+  name: string
+  backendName: string
+  hardware: boolean
+  available: boolean
+  browserUnsupported: boolean
+}
+
+// 全部 编码器 × 后端 组合(不可用的也展示,便于了解支持范围)
+const encoderOptions = computed<EncoderOption[]>(() => {
+  const allowed = constraints.value?.allowed_codecs
+  const options: EncoderOption[] = []
+  const directMode = displayMode.value === 'direct'
+
+  for (const codec of codecs.value) {
+    if (codec.id === 'mjpeg') continue
+    if (allowed?.length && !allowed.includes(codec.id)) continue
+    const browserOk = isBrowserSupported(codec.id)
+    const directBlocked = directMode && codec.id !== 'h264'
+
+    options.push({
+      value: `${codec.id}:auto`,
+      codecId: codec.id as VideoMode,
+      backendId: 'auto',
+      name: codec.name,
+      backendName: t('actionbar.backendAuto'),
+      hardware: codec.hardware,
+      available: codec.available && browserOk && !directBlocked,
+      browserUnsupported: !browserOk,
+    })
+
+    for (const backend of backends.value) {
+      if (!backend.supported_formats.includes(codec.id)) continue
+      options.push({
+        value: `${codec.id}:${backend.id}`,
+        codecId: codec.id as VideoMode,
+        backendId: backend.id,
+        name: codec.name,
+        backendName: backend.name,
+        hardware: backend.is_hardware,
+        available: codec.available && backend.available !== false && browserOk && !directBlocked,
+        browserUnsupported: !browserOk,
+      })
+    }
+  }
+  return options
 })
+
+const selectedEncoderValue = computed(() => {
+  const backend = currentEncoderBackend.value || 'auto'
+  return `${props.videoMode}:${backend}`
+})
+
+const selectedEncoderOption = computed(
+  () => encoderOptions.value.find(option => option.value === selectedEncoderValue.value) || null,
+)
+
+async function handleEncoderChange(value: unknown) {
+  const text = String(value ?? '')
+  const [codecId, backendId] = text.split(':')
+  if (!codecId || !backendId) return
+  if (isRtspCodecLocked.value) {
+    toast.warning(codecLockMessage.value)
+    return
+  }
+  if (backendId !== (currentEncoderBackend.value || 'auto')) {
+    try {
+      await configStore.updateStream({ encoder: backendId as any })
+    } catch {
+      /* ignore */
+    }
+  }
+  handleVideoModeChange(codecId)
+}
 
 // Load devices
 async function loadDevices() {
@@ -630,49 +643,44 @@ watch(
               <HelpTooltip :content="t('actionbar.videoModeHint')" icon-size="sm" side="right" />
             </div>
             <Select
-              :model-value="props.videoMode"
-              @update:model-value="handleVideoModeChange"
-              :disabled="loadingCodecs || availableCodecs.length === 0 || isRtspCodecLocked"
+              :model-value="selectedEncoderValue"
+              @update:model-value="handleEncoderChange"
+              :disabled="loadingCodecs || encoderOptions.length === 0 || isRtspCodecLocked"
             >
               <SelectTrigger size="sm" class="w-full text-xs">
-                <div v-if="selectedCodecInfo" class="flex items-center gap-1.5 truncate">
-                  <span class="truncate">{{ selectedCodecInfo.name }}</span>
+                <div v-if="selectedEncoderOption" class="flex items-center gap-1.5 truncate">
+                  <span class="truncate">{{ selectedEncoderOption.name }}</span>
                   <span
-                    v-if="selectedCodecInfo.backend && selectedCodecInfo.id !== 'mjpeg'"
                     class="text-[10px] px-1 py-0.5 rounded shrink-0"
-                    :class="selectedCodecInfo.hardware
-                      ? 'bg-info/10 text-info'
-                      : 'bg-warning/10 text-warning'"
+                    :class="selectedEncoderOption.available
+                      ? (selectedEncoderOption.hardware ? 'bg-info/10 text-info' : 'bg-warning/10 text-warning')
+                      : 'bg-muted text-muted-foreground'"
                   >
-                    {{ translateBackendName(selectedCodecInfo.backend) }}
+                    {{ selectedEncoderOption.backendName }}
                   </span>
                 </div>
                 <span v-else class="text-muted-foreground">{{ loadingCodecs ? t('common.loading') : t('actionbar.selectMode') }}</span>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem
-                  v-for="codec in availableCodecs.filter(c => c.id !== 'mjpeg')"
-                  :key="codec.id"
-                  :value="codec.id"
-                  :disabled="isCodecOptionDisabled(codec.id)"
-                  :class="['text-xs', { 'opacity-50': isCodecOptionDisabled(codec.id) }]"
+                  v-for="option in encoderOptions"
+                  :key="option.value"
+                  :value="option.value"
+                  :disabled="!option.available"
+                  :class="['text-xs', { 'opacity-50': !option.available }]"
                 >
                   <div class="flex items-center gap-2">
-                    <span>{{ codec.name }}</span>
-                    <!-- Show backend badge for WebRTC codecs -->
+                    <span>{{ option.name }}</span>
                     <span
-                      v-if="codec.backend && codec.id !== 'mjpeg'"
                       class="text-[10px] px-1.5 py-0.5 rounded"
-                      :class="codec.hardware
-                        ? 'bg-info/10 text-info'
-                        : 'bg-warning/10 text-warning'"
+                      :class="option.hardware ? 'bg-info/10 text-info' : 'bg-warning/10 text-warning'"
                     >
-                      {{ translateBackendName(codec.backend) }}
+                      {{ option.backendName }}
                     </span>
-                    <span
-                      v-if="!isBrowserSupported(codec.id)"
-                      class="text-[10px] text-muted-foreground"
-                    >
+                    <span v-if="!option.available" class="text-[10px] text-muted-foreground">
+                      ({{ t('actionbar.encoderUnavailable') }})
+                    </span>
+                    <span v-else-if="option.browserUnsupported" class="text-[10px] text-muted-foreground">
                       ({{ t('actionbar.browserUnsupported') }})
                     </span>
                   </div>

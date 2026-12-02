@@ -288,6 +288,7 @@ export default {
     deviceSettings: '设备配置',
     videoMode: '视频模式',
     codec: '编码器',
+    encoderUnavailable: '当前平台不可用',
     modeDirect: '直连 H.264',
     videoModeTransportHint: 'MJPEG 兼容性最好;WebRTC 适合公网;直连 H.264 走 443,零中继',
     videoRotation: '视频旋转',
