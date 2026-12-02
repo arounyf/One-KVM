@@ -618,8 +618,8 @@ watch(
             </Select>
           </div>
 
-          <!-- Encoder -->
-          <div class="space-y-2">
+          <!-- Encoder (MJPEG 模式不需要) -->
+          <div v-if="displayMode !== 'mjpeg'" class="space-y-2">
             <div class="flex items-center gap-1">
               <Label class="text-xs text-muted-foreground">{{ t('actionbar.codec') }}</Label>
               <HelpTooltip :content="t('actionbar.videoModeHint')" icon-size="sm" side="right" />
