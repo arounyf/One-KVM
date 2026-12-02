@@ -155,6 +155,7 @@ mod tests {
             data: Bytes::from(vec![1, 2, 3, 4, 5]),
             duration_ms: 20,
             sequence: 42,
+            pts_us: 0,
         };
 
         let stream_start = Instant::now();

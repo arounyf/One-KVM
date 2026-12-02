@@ -1,5 +1,6 @@
 //! Shared utilities.
 
+pub mod clock;
 pub mod fs;
 pub mod host;
 #[cfg(unix)]

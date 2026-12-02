@@ -43,4 +43,5 @@ pub trait VideoOutput: Send + Sync {
     async fn request_keyframe(&self) -> Result<()>;
     async fn current_video_geometry(&self) -> (Resolution, PixelFormat, u32);
     async fn pipeline_stats(&self) -> Option<SharedVideoPipelineStats>;
+    async fn pipeline_start_abs_us(&self) -> Option<i64>;
 }

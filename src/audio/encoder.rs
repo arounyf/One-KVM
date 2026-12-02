@@ -84,6 +84,8 @@ pub struct OpusFrame {
     pub data: Bytes,
     pub duration_ms: u32,
     pub sequence: u64,
+    /// Capture time on the shared process clock (microseconds).
+    pub pts_us: i64,
 }
 
 impl OpusFrame {
@@ -150,6 +152,7 @@ impl OpusEncoder {
             data: Bytes::copy_from_slice(&self.output_buffer[..encoded_len]),
             duration_ms,
             sequence: self.frame_count - 1,
+            pts_us: crate::utils::clock::elapsed_us(),
         })
     }
 

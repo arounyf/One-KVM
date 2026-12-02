@@ -1,6 +1,7 @@
 import { ref, watch } from 'vue'
 import { OpusDecoder } from 'opus-decoder'
 import { buildWsUrl } from '@/types/websocket'
+import { DIRECT_AV_DELAY_MS, estimateOffsetMs, noteTimestamp } from '@/lib/mediaClock'
 
 
 export function useAudioPlayer() {
@@ -56,6 +57,73 @@ export function useAudioPlayer() {
     gainNode = audioContext.createGain()
     gainNode.connect(audioContext.destination)
     updateVolume()
+  }
+
+  let directReady: Promise<void> | null = null
+
+  async function ensureDirectReady() {
+    if (!directReady) {
+      directReady = (async () => {
+        if (!decoder) await initDecoder()
+        if (!audioContext) initAudioContext()
+      })()
+    }
+    try {
+      await directReady
+    } catch (error) {
+      directReady = null
+      throw error
+    }
+  }
+
+  /** 播放 WebTransport 同会话送来的 Opus 帧（按共享 PTS 调度）。 */
+  function pushDirectPacket(data: Uint8Array, ptsUs: number) {
+    const ptsMs = ptsUs / 1000
+    noteTimestamp(ptsMs)
+    void (async () => {
+      try {
+        await ensureDirectReady()
+      } catch {
+        return
+      }
+      if (!decoder || !audioContext || !gainNode) return
+      if (audioContext.state !== 'running') {
+        void audioContext.resume()
+        return
+      }
+      try {
+        const decoded = decoder.decodeFrame(data)
+        if (!decoded || !decoded.channelData || decoded.channelData.length === 0) return
+        const buffer = audioContext.createBuffer(
+          decoded.channelData.length,
+          decoded.samplesDecoded,
+          48000,
+        )
+        for (let ch = 0; ch < decoded.channelData.length; ch++) {
+          const sourceData = decoded.channelData[ch]
+          if (sourceData) buffer.getChannelData(ch).set(sourceData)
+        }
+
+        const offset = estimateOffsetMs()
+        let when: number
+        if (offset === null) {
+          when = audioContext.currentTime + 0.02
+        } else {
+          const delayMs = ptsMs + offset + DIRECT_AV_DELAY_MS - performance.now()
+          if (delayMs < -300) return
+          when = audioContext.currentTime + Math.max(0, delayMs / 1000)
+        }
+        if (when < nextPlayTime - 0.05) when = nextPlayTime
+
+        const source = audioContext.createBufferSource()
+        source.buffer = buffer
+        source.connect(gainNode)
+        source.start(when)
+        nextPlayTime = when + buffer.duration
+      } catch {
+        // 丢包/坏包忽略
+      }
+    })()
   }
 
   async function connect() {
@@ -224,6 +292,7 @@ export function useAudioPlayer() {
     connect,
     disconnect,
     setVolume,
+    pushDirectPacket,
   }
 }
 

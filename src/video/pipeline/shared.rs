@@ -130,7 +130,7 @@ const CAPTURE_TIMEOUT_SOFT_RESTART_THRESHOLD: u32 = 3;
 /// Throttle repeated encoding errors to avoid log flooding
 const ENCODE_ERROR_THROTTLE_SECS: u64 = 5;
 
-static PROCESS_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
 
 use crate::error::{AppError, Result};
 use crate::utils::LogThrottler;
@@ -820,7 +820,7 @@ impl SharedVideoPipeline {
         let backpressured = self.output_backpressured.load(Ordering::Acquire);
         if backpressured && policy == MjpegAdmissionPolicy::BoundedPrefetch {
             let started = self.output_backpressure_since_ns.load(Ordering::Acquire);
-            let now = PROCESS_START.get_or_init(Instant::now).elapsed().as_nanos() as u64;
+            let now = crate::utils::clock::start().elapsed().as_nanos() as u64;
             if !sustained_output_backpressure(started, now) {
                 return false;
             }
@@ -996,7 +996,7 @@ impl SharedVideoPipeline {
         }
         if active_subscribers > 0 && reservations.is_empty() {
             if !self.output_backpressured.load(Ordering::Acquire) {
-                let now = PROCESS_START.get_or_init(Instant::now).elapsed().as_nanos() as u64;
+                let now = crate::utils::clock::start().elapsed().as_nanos() as u64;
                 self.output_backpressure_since_ns
                     .store(now.saturating_add(1), Ordering::Release);
             }
@@ -1986,10 +1986,7 @@ impl SharedVideoPipeline {
     }
 
     fn pts_ms(&self) -> i64 {
-        let current_ts_us = PROCESS_START
-            .get_or_init(Instant::now)
-            .elapsed()
-            .as_micros() as i64;
+        let current_ts_us = crate::utils::clock::elapsed_us();
         let start_ts_us = self.pipeline_start_time_us.load(Ordering::Acquire);
         let start_ts_us = if start_ts_us == 0 {
             match self.pipeline_start_time_us.compare_exchange(
@@ -2005,6 +2002,11 @@ impl SharedVideoPipeline {
             start_ts_us
         };
         current_ts_us.saturating_sub(start_ts_us) / 1000
+    }
+
+    /// Pipeline start on the shared process clock (microseconds).
+    pub(crate) fn start_abs_us(&self) -> i64 {
+        self.pipeline_start_time_us.load(Ordering::Acquire)
     }
 
     /// Stop the pipeline (non-blocking, does not wait for capture thread to exit)

@@ -660,6 +660,11 @@ impl VideoStreamManager {
         self.streamer.is_streaming().await
     }
 
+    /// Pipeline start on the shared process clock (microseconds).
+    pub async fn video_start_abs_us(&self) -> Option<i64> {
+        self.webrtc_streamer.pipeline_start_abs_us().await
+    }
+
     /// Subscribe to encoded video frames from the shared video pipeline
     ///
     /// This allows RustDesk (and other consumers) to receive H264/H265/VP8/VP9

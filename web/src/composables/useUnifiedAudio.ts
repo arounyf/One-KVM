@@ -6,6 +6,12 @@ import { getAudioPlayer } from './useAudioPlayer'
 
 export type AudioMode = 'ws' | 'webrtc'
 
+// 直连 WebTransport 自带音频通道时置 true，阻止再开 /api/ws/audio
+let transportAudioActive = false
+export function setTransportAudioActive(active: boolean) {
+  transportAudioActive = active
+}
+
 export function useUnifiedAudio() {
   const audioMode = ref<AudioMode>('ws')
   const volume = ref(0) // 0-1, default muted (browser autoplay policy)
@@ -107,6 +113,11 @@ export function useUnifiedAudio() {
     error.value = null
 
     if (audioMode.value === 'ws') {
+      if (transportAudioActive) {
+        connected.value = true
+        playing.value = true
+        return
+      }
       try {
         await wsPlayer.connect()
         connected.value = wsPlayer.connected.value

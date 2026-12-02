@@ -942,6 +942,16 @@ async function waitForWebRTCReadyGate(reason: string, timeoutMs = 3000): Promise
   pendingWebRTCReadyGate = false
 }
 
+async function ensureDirectAudio() {
+  await unifiedAudio.switchMode('ws')
+  // WebTransport 自带音频通道时，关掉独立的 /api/ws/audio，避免双声道
+  if (h264Direct.stats.value.transport === 'webtransport') {
+    unifiedAudio.disconnect()
+  } else {
+    await unifiedAudio.connect()
+  }
+}
+
 async function connectWebRTCSerial(reason: string): Promise<boolean> {
   if (videoMode.value === 'mjpeg') {
     videoDebugLog('Skipping stale WebRTC connect request in MJPEG mode', { reason })
@@ -971,10 +981,8 @@ async function connectWebRTCSerial(reason: string): Promise<boolean> {
     }
     if (useDirectH264.value) {
       videoDebugLog('Connecting via direct H.264 (WebCodecs)', { reason })
-      h264Direct.connect()
-      // 直连没有 WebRTC 音频轨道,音频走 /api/ws/audio(Opus)
-      await unifiedAudio.switchMode('ws')
-      await unifiedAudio.connect()
+      await h264Direct.connect()
+      await ensureDirectAudio()
       return true
     }
     return webrtc.connect()
@@ -1708,9 +1716,7 @@ async function connectWebRTCOnly(codec: VideoMode = 'h264') {
       videoLoading.value = false
       videoMode.value = codec
       if (useDirectH264.value) {
-        // 直连没有 WebRTC 音轨，音频必须留在 /api/ws/audio
-        await unifiedAudio.switchMode('ws')
-        await unifiedAudio.connect()
+        await ensureDirectAudio()
       } else {
         await unifiedAudio.switchMode('webrtc')
       }
@@ -1843,9 +1849,7 @@ async function switchToWebRTC(codec: VideoMode = 'h264') {
       videoLoading.value = false
 
       if (useDirectH264.value) {
-        // 直连没有 WebRTC 音轨，音频必须留在 /api/ws/audio
-        await unifiedAudio.switchMode('ws')
-        await unifiedAudio.connect()
+        await ensureDirectAudio()
       } else {
         await unifiedAudio.switchMode('webrtc')
       }

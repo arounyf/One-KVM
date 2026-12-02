@@ -7,6 +7,9 @@
  * - WebSocket: /api/ws/video,帧格式 [flags u8][rsv 3][pts i64][seq u64][Annex-B]
  */
 import { onUnmounted, ref, type Ref } from 'vue'
+import { getAudioPlayer } from './useAudioPlayer'
+import { setTransportAudioActive } from './useUnifiedAudio'
+import { DIRECT_AV_DELAY_MS, estimateOffsetMs, noteTimestamp, resetMediaClock } from '@/lib/mediaClock'
 
 export type H264DirectState = 'idle' | 'connecting' | 'connected' | 'failed'
 export type H264Transport = 'webtransport' | 'websocket'
@@ -21,7 +24,11 @@ export interface H264DirectStats {
 }
 
 const WS_HEADER_LEN = 17
-const WT_HEADER_LEN = 20
+const WT_VIDEO_HEADER = 21
+const WT_AUDIO_HEADER = 16
+const MSG_VIDEO = 0
+const MSG_AUDIO = 1
+const MSG_CONTROL = 2
 
 export function isWebCodecsAvailable(): boolean {
   return typeof window !== 'undefined' && 'VideoDecoder' in window
@@ -98,6 +105,11 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
   let dropped = 0
   let statsTimer: number | null = null
   let manualClose = false
+  // WebTransport 同会话音频已生效（不再需要独立的 /api/ws/audio）
+  const transportAudio = ref(false)
+  type QueuedFrame = { frame: VideoFrame; ptsMs: number }
+  const frameQueue: QueuedFrame[] = []
+  let drawRaf: number | null = null
 
   function requestKeyframe() {
     if (wtWriter) {
@@ -109,7 +121,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     }
   }
 
-  function drawFrame(frame: VideoFrame) {
+  function paintFrame(frame: VideoFrame) {
     const canvas = canvasRef.value
     if (canvas) {
       if (canvas.width !== frame.displayWidth) canvas.width = frame.displayWidth
@@ -120,6 +132,50 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
       stats.value.height = frame.displayHeight
     }
     frame.close()
+  }
+
+  function pumpDraw() {
+    drawRaf = null
+    if (!frameQueue.length) return
+
+    const now = performance.now()
+    const offset = estimateOffsetMs()
+    if (offset === null) {
+      // 还没估计出偏移：先画最新的，避免延迟堆积
+      while (frameQueue.length > 1) frameQueue.shift()?.frame.close()
+      const item = frameQueue.shift()
+      if (item) paintFrame(item.frame)
+      return
+    }
+
+    let due: QueuedFrame | null = null
+    while (frameQueue.length) {
+      const head = frameQueue[0]
+      if (!head) break
+      if (head.ptsMs + offset + DIRECT_AV_DELAY_MS <= now + 2) {
+        if (due) due.frame.close()
+        due = frameQueue.shift() ?? null
+      } else {
+        break
+      }
+    }
+    if (due) paintFrame(due.frame)
+    if (frameQueue.length) scheduleDraw()
+  }
+
+  function scheduleDraw() {
+    if (drawRaf !== null) return
+    drawRaf = requestAnimationFrame(pumpDraw)
+  }
+
+  function drawFrame(frame: VideoFrame) {
+    const ptsMs = frame.timestamp / 1000
+    noteTimestamp(ptsMs)
+    frameQueue.push({ frame, ptsMs })
+    if (frameQueue.length > 8) {
+      frameQueue.shift()?.frame.close()
+    }
+    scheduleDraw()
   }
 
   function ensureDecoder(spsData: Uint8Array) {
@@ -155,6 +211,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
   }
 
   function handleFrame(key: boolean, pts: number, data: Uint8Array) {
+    noteTimestamp(pts / 1000)
     if (!decoder) {
       if (!key) return
       ensureDecoder(data)
@@ -233,14 +290,30 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
       while (true) {
         const { value, done } = await reader.read()
         if (done) break
-        if (!value || value.byteLength <= WT_HEADER_LEN) continue
+        if (!value || value.byteLength < 1) continue
+
+        const type = value[0]
+        if (type === MSG_AUDIO) {
+          if (value.byteLength <= WT_AUDIO_HEADER) continue
+          const audioView = new DataView(value.buffer, value.byteOffset, value.byteLength)
+          const ptsUs = Number(audioView.getBigInt64(5))
+          if (!transportAudio.value) {
+            transportAudio.value = true
+            setTransportAudioActive(true)
+          }
+          getAudioPlayer().pushDirectPacket(value.subarray(WT_AUDIO_HEADER), ptsUs)
+          continue
+        }
+        if (type === MSG_CONTROL) continue
+        if (type !== MSG_VIDEO || value.byteLength <= WT_VIDEO_HEADER) continue
+
         const dv = new DataView(value.buffer, value.byteOffset, value.byteLength)
-        const seq = dv.getUint32(0)
-        const index = dv.getUint16(4)
-        const total = dv.getUint16(6)
-        const key = (dv.getUint8(8) & 0x01) === 0x01
-        const pts = Number(dv.getBigInt64(12))
-        const chunk = value.subarray(WT_HEADER_LEN)
+        const seq = dv.getUint32(1)
+        const index = dv.getUint16(5)
+        const total = dv.getUint16(7)
+        const key = (dv.getUint8(9) & 0x01) === 0x01
+        const pts = Number(dv.getBigInt64(13))
+        const chunk = value.subarray(WT_VIDEO_HEADER)
 
         let entry = reassembly.get(seq)
         if (!entry) {
@@ -400,10 +473,18 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
       window.clearInterval(statsTimer)
       statsTimer = null
     }
+    while (frameQueue.length) frameQueue.shift()?.frame.close()
+    if (drawRaf !== null) {
+      cancelAnimationFrame(drawRaf)
+      drawRaf = null
+    }
+    resetMediaClock()
+    transportAudio.value = false
+    setTransportAudioActive(false)
     state.value = 'idle'
   }
 
   onUnmounted(disconnect)
 
-  return { state, stats, connect, disconnect, requestKeyframe }
+  return { state, stats, transportAudio, connect, disconnect, requestKeyframe }
 }

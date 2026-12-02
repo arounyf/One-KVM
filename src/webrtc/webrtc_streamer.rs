@@ -1261,6 +1261,15 @@ impl WebRtcStreamer {
         }
     }
 
+    /// Pipeline start on the shared process clock (microseconds).
+    pub async fn pipeline_start_abs_us(&self) -> Option<i64> {
+        if let Some(ref pipeline) = *self.video_pipeline.read().await {
+            Some(pipeline.start_abs_us())
+        } else {
+            None
+        }
+    }
+
     /// Get pipeline statistics
     pub async fn pipeline_stats(&self) -> Option<SharedVideoPipelineStats> {
         if let Some(ref pipeline) = *self.video_pipeline.read().await {
@@ -1406,6 +1415,10 @@ impl crate::video::traits::VideoOutput for WebRtcStreamer {
 
     async fn pipeline_stats(&self) -> Option<SharedVideoPipelineStats> {
         self.pipeline_stats().await
+    }
+
+    async fn pipeline_start_abs_us(&self) -> Option<i64> {
+        self.pipeline_start_abs_us().await
     }
 }
 

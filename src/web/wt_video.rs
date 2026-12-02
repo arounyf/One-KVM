@@ -1,23 +1,20 @@
-//! WebTransport(QUIC)直连 H.264
+//! WebTransport(QUIC) 直连 H.264 + Opus（音视频同一会话）
 //!
-//! 使用自签 ECDSA P-256 证书(2 周有效),浏览器通过 `serverCertificateHashes`
-//! 校验证书哈希,不需要安装 CA。视频帧按 datagram 分片发送:
+//! Datagram 协议 v2（大端）：
 //!
 //! ```text
-//! Bytes 0-3:   帧序号(u32 大端)
-//! Bytes 4-5:   分片序号(u16 大端)
-//! Bytes 6-7:   分片总数(u16 大端)
-//! Byte 8:      标志位(bit0 = 关键帧)
-//! Bytes 9-11:  保留
-//! Bytes 12-19: PTS(毫秒 i64 大端)
-//! Bytes 20+:   Annex-B 数据分片
+//! type 0 视频分片:
+//!   [0][seq u32][index u16][total u16][flags u8][rsv 3][pts_us i64][Annex-B 分片]
+//! type 1 音频帧:
+//!   [1][seq u32][pts_us i64][duration_ms u16][flags u8][Opus 数据]
+//! type 2 控制(客户端->服务端):
+//!   [2][utf-8 JSON]  例如 {"t":"keyframe"}
 //! ```
 //!
-//! 认证:客户端在会话建立后先发一条 datagram,内容为 `/api/transport/wt-token`
-//! 签发的短时 token。客户端发送 `"K"` 请求关键帧。
+//! token 仍是会话建立后的第一条 datagram。`K` 兼容旧的关键帧请求。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -30,6 +27,7 @@ use wtransport::endpoint::IncomingSession;
 use wtransport::{Endpoint, Identity, ServerConfig};
 
 use crate::state::AppState;
+use crate::utils::clock;
 use crate::video::codec::registry::VideoEncoderType;
 
 static CERT_HASH_B64: OnceLock<String> = OnceLock::new();
@@ -39,7 +37,11 @@ static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const TOKEN_TTL: Duration = Duration::from_secs(120);
 const FRAGMENT_SIZE: usize = 1100;
-const HEADER_SIZE: usize = 20;
+const VIDEO_HEADER: usize = 21;
+const AUDIO_HEADER: usize = 16;
+const MSG_VIDEO: u8 = 0;
+const MSG_AUDIO: u8 = 1;
+const MSG_CONTROL: u8 = 2;
 
 fn tokens() -> &'static Mutex<HashMap<String, Instant>> {
     TOKENS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -71,7 +73,6 @@ pub struct WtCertHashResponse {
     pub port: u16,
 }
 
-/// 自签证书的 SHA-256(base64),供浏览器 `serverCertificateHashes` 使用
 pub async fn wt_cert_hash() -> Json<WtCertHashResponse> {
     Json(WtCertHashResponse {
         hash: CERT_HASH_B64.get().cloned().unwrap_or_default(),
@@ -85,7 +86,6 @@ pub struct WtTokenResponse {
     pub port: u16,
 }
 
-/// 签发一次性连接 token
 pub async fn wt_token() -> Json<WtTokenResponse> {
     Json(WtTokenResponse {
         token: issue_token(),
@@ -93,7 +93,6 @@ pub async fn wt_token() -> Json<WtTokenResponse> {
     })
 }
 
-/// 启动 QUIC/WebTransport 端点(幂等)
 pub fn spawn(state: Arc<AppState>) {
     if SPAWNED.set(()).is_err() {
         return;
@@ -136,6 +135,29 @@ pub fn spawn(state: Arc<AppState>) {
     });
 }
 
+fn video_header(seq: u32, index: u16, total: u16, key: bool, pts_us: i64) -> Vec<u8> {
+    let mut buffer = Vec::with_capacity(VIDEO_HEADER);
+    buffer.push(MSG_VIDEO);
+    buffer.extend_from_slice(&seq.to_be_bytes());
+    buffer.extend_from_slice(&index.to_be_bytes());
+    buffer.extend_from_slice(&total.to_be_bytes());
+    buffer.push(if key { 1 } else { 0 });
+    buffer.extend_from_slice(&[0u8; 3]);
+    buffer.extend_from_slice(&pts_us.to_be_bytes());
+    buffer
+}
+
+fn audio_packet(seq: u64, pts_us: i64, duration_ms: u32, data: &[u8]) -> Vec<u8> {
+    let mut buffer = Vec::with_capacity(AUDIO_HEADER + data.len());
+    buffer.push(MSG_AUDIO);
+    buffer.extend_from_slice(&(seq as u32).to_be_bytes());
+    buffer.extend_from_slice(&pts_us.to_be_bytes());
+    buffer.extend_from_slice(&(duration_ms as u16).to_be_bytes());
+    buffer.push(0);
+    buffer.extend_from_slice(data);
+    buffer
+}
+
 async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
     let request = match incoming.await {
         Ok(request) => request,
@@ -171,18 +193,34 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
     let Some(mut frames) = state.stream_manager.subscribe_encoded_frames().await else {
         return;
     };
+    let mut audio_rx = state.audio.subscribe_opus().await;
+    let mut video_origin_us = state.stream_manager.video_start_abs_us().await.unwrap_or(0);
     let _ = state.stream_manager.request_keyframe().await;
 
     let session_id = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
-    info!("webtransport: session {session_id} streaming");
+    info!(
+        "webtransport: session {session_id} streaming (audio={})",
+        audio_rx.is_some()
+    );
+
+    let fallback_origin = AtomicI64::new(0);
 
     loop {
         tokio::select! {
             datagram = connection.receive_datagram() => {
                 match datagram {
                     Ok(datagram) => {
-                        if datagram.payload().first() == Some(&b'K') {
+                        let payload = datagram.payload();
+                        if payload.first() == Some(&b'K') {
                             let _ = state.stream_manager.request_keyframe().await;
+                            continue;
+                        }
+                        if payload.first() == Some(&MSG_CONTROL) {
+                            let text = String::from_utf8_lossy(&payload[1..]);
+                            let is_keyframe = text.contains("keyframe") || text.contains("\"k\"");
+                            if is_keyframe {
+                                let _ = state.stream_manager.request_keyframe().await;
+                            }
                         }
                     }
                     Err(_) => break,
@@ -199,20 +237,29 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
                 if total == 0 || total > u16::MAX as usize {
                     continue;
                 }
-                let key = if frame.is_keyframe { 1u8 } else { 0 };
+                let key = frame.is_keyframe;
                 let seq = frame.sequence as u32;
+
+                let origin = if video_origin_us > 0 {
+                    video_origin_us
+                } else {
+                    let cached = fallback_origin.load(Ordering::Relaxed);
+                    if cached > 0 {
+                        cached
+                    } else {
+                        let anchor = clock::elapsed_us() - frame.pts_ms.saturating_mul(1000);
+                        fallback_origin.store(anchor, Ordering::Relaxed);
+                        video_origin_us = anchor;
+                        anchor
+                    }
+                };
+                let pts_us = origin.saturating_add(frame.pts_ms.saturating_mul(1000));
 
                 let mut ok = true;
                 for index in 0..total {
                     let start = index * FRAGMENT_SIZE;
                     let end = ((index + 1) * FRAGMENT_SIZE).min(data.len());
-                    let mut buffer = Vec::with_capacity(HEADER_SIZE + end - start);
-                    buffer.extend_from_slice(&seq.to_be_bytes());
-                    buffer.extend_from_slice(&(index as u16).to_be_bytes());
-                    buffer.extend_from_slice(&(total as u16).to_be_bytes());
-                    buffer.push(key);
-                    buffer.extend_from_slice(&[0u8; 3]);
-                    buffer.extend_from_slice(&frame.pts_ms.to_be_bytes());
+                    let mut buffer = video_header(seq, index as u16, total as u16, key, pts_us);
                     buffer.extend_from_slice(&data[start..end]);
                     if connection.send_datagram(buffer).is_err() {
                         ok = false;
@@ -221,6 +268,27 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
                 }
                 if !ok {
                     break;
+                }
+            }
+            audio = async {
+                match audio_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending::<Option<Arc<crate::audio::OpusFrame>>>().await,
+                }
+            } => {
+                match audio {
+                    Some(frame) => {
+                        let packet = audio_packet(
+                            frame.sequence,
+                            frame.pts_us.max(0),
+                            frame.duration_ms,
+                            &frame.data,
+                        );
+                        let _ = connection.send_datagram(packet);
+                    }
+                    None => {
+                        audio_rx = None;
+                    }
                 }
             }
         }

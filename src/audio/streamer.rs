@@ -500,6 +500,7 @@ mod tests {
                     data: Bytes::from_static(&[1]),
                     duration_ms: 20,
                     sequence,
+                    pts_us: 0,
                 }),
             );
         }
@@ -522,6 +523,7 @@ mod tests {
                 data: Bytes::from_static(&[1]),
                 duration_ms: 20,
                 sequence: 0,
+                pts_us: 0,
             }),
         );
         assert_eq!(streamer.subscriber_count(), 0);
