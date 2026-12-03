@@ -8,8 +8,20 @@
 const WINDOW_MS = 15000
 const MIN_SAMPLES = 5
 
-/** 基础抖动缓冲（毫秒）；弱网时自动升高 */
-export const DIRECT_AV_DELAY_MS = 60
+/** 基础抖动缓冲（毫秒）；弱网时自动升高。可用 localStorage.h264BaseDelay 覆盖 */
+function readBaseDelayMs(): number {
+  try {
+    const raw = localStorage.getItem('h264BaseDelay')
+    if (raw !== null) {
+      const value = Number.parseInt(raw, 10)
+      if (Number.isFinite(value)) return Math.max(0, Math.min(150, value))
+    }
+  } catch {
+    /* ignore */
+  }
+  return 0
+}
+export const DIRECT_AV_DELAY_MS = readBaseDelayMs()
 const MAX_DYNAMIC_DELAY_MS = 150
 let dynamicDelayMs = DIRECT_AV_DELAY_MS
 
@@ -41,7 +53,9 @@ function updateDelay(now: number) {
   }
   lateness.sort((a, b) => a - b)
   const p90 = lateness[Math.floor(lateness.length * 0.9)] ?? 0
-  const target = Math.max(DIRECT_AV_DELAY_MS, Math.min(MAX_DYNAMIC_DELAY_MS, p90 + 30))
+  const target = p90 > 50
+    ? Math.max(DIRECT_AV_DELAY_MS, Math.min(MAX_DYNAMIC_DELAY_MS, p90 + 30))
+    : DIRECT_AV_DELAY_MS
   if (target > dynamicDelayMs) {
     dynamicDelayMs = target
   } else {

@@ -137,6 +137,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
   let lastAudioSeq = -1
   let lastDecodedPts = -1
   let lastDecodedSeq = -1
+  let waitKeyframeDrops = 0
 
   // 自适应码率（ABR）
   let maxBitrateKbps = 0
@@ -155,6 +156,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     dropped,
     lossFramesWindow,
     nackTotal,
+    waitKeyframeDrops,
     playbackDelayMs: playbackDelayMs(),
     lastDroppedFrames,
     transportAudio: transportAudio.value,
@@ -241,7 +243,13 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     const offset = estimateOffsetMs()
     if (offset !== null) {
       const late = performance.now() - (ptsMs + offset)
-      if (late > 15) bumpPlaybackDelay(late + 40)
+      if (late > 40) {
+        bumpPlaybackDelay(late + 40)
+      } else if (playbackDelayMs() === 0) {
+        // 好网络：直接绘制，保持最低延迟
+        paintFrame(frame)
+        return
+      }
     }
     frameQueue.push({ frame, ptsMs })
     if (frameQueue.length > 8) {
@@ -293,7 +301,10 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
       ensureDecoder(data)
       needKeyframe = false
     } else if (needKeyframe) {
-      if (!key) return
+      if (!key) {
+        waitKeyframeDrops += 1
+        return
+      }
       ensureDecoder(data)
       needKeyframe = false
     }
@@ -782,6 +793,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     lastAudioSeq = -1
     lastDecodedPts = -1
     lastDecodedSeq = -1
+    waitKeyframeDrops = 0
     maxBitrateKbps = 0
     targetBitrateKbps = 0
     lossFramesWindow = 0
