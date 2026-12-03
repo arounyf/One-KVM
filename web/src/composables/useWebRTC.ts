@@ -166,6 +166,14 @@ function summarizeIceCandidate(candidate: RTCIceCandidate | IceCandidate | RTCIc
 
 function createPeerConnection(iceServers: RTCIceServer[]): RTCPeerConnection {
   const config: RTCConfiguration = { iceServers }
+  try {
+    if (localStorage.getItem('forceRelay') === '1') {
+      config.iceTransportPolicy = 'relay'
+      console.log('[WebRTC] forceRelay=1 -> iceTransportPolicy relay')
+    }
+  } catch {
+    /* ignore */
+  }
 
   const pc = new RTCPeerConnection(config)
 
