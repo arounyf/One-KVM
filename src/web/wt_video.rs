@@ -14,7 +14,7 @@
 //! token 仍是会话建立后的第一条 datagram。`K` 兼容旧的关键帧请求。
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -186,6 +186,8 @@ async fn run_pacer(
     connection: wtransport::Connection,
     mut rx: mpsc::UnboundedReceiver<PaceItem>,
     kbps: Arc<AtomicU32>,
+    pacing_active: Arc<AtomicBool>,
+    last_nack_ms: Arc<AtomicU64>,
 ) {
     let mut ticker = tokio::time::interval(Duration::from_millis(PACE_TICK_MS));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -205,6 +207,21 @@ async fn run_pacer(
                 }
             }
             _ = ticker.tick() => {
+                // 只有最近 5 秒发生过丢包才限速；否则直接排空（最低延迟）
+                let active = pacing_active.load(Ordering::Relaxed)
+                    && (crate::utils::clock::elapsed_ms()
+                        - last_nack_ms.load(Ordering::Relaxed) as i64)
+                        < 5000;
+                if !active {
+                    pacing_active.store(false, Ordering::Relaxed);
+                    budget = 0.0;
+                    while let Some(buffer) = queue.pop_front() {
+                        if connection.send_datagram(buffer).is_err() {
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 let rate_bytes_per_sec =
                     kbps.load(Ordering::Relaxed).max(300) as f64 * 1000.0 / 8.0 * PACE_OVERHEAD;
                 budget += rate_bytes_per_sec * (PACE_TICK_MS as f64 / 1000.0);
@@ -298,20 +315,20 @@ fn enqueue_video_fragments(
     pts_us: i64,
     data: &[u8],
     duplicate: bool,
+    fec: bool,
 ) {
     let total = data.len().div_ceil(FRAGMENT_SIZE);
     if total == 0 || total > u16::MAX as usize {
         return;
     }
-    let short_frame = total <= 3;
     for index in 0..total {
         let buffer = video_fragment(seq, index, total, key, pts_us, data);
         let _ = tx.send(PaceItem::Back(buffer.clone()));
-        if duplicate || short_frame {
+        if duplicate {
             let _ = tx.send(PaceItem::Back(buffer));
         }
     }
-    if total > 3 {
+    if fec && total > 3 {
         enqueue_fec_blocks(tx, seq, data, total);
     }
 }
@@ -481,12 +498,23 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
         .unwrap_or(4000)
         .max(300);
     let paced_kbps = Arc::new(AtomicU32::new(initial_kbps));
+    let pacing_active = Arc::new(AtomicBool::new(false));
+    let last_nack_ms = Arc::new(AtomicU64::new(0));
     let (pace_tx, pace_rx) = mpsc::unbounded_channel::<PaceItem>();
     {
         let pacer_connection = connection.clone();
         let pacer_kbps = paced_kbps.clone();
+        let pacer_active = pacing_active.clone();
+        let pacer_last_nack = last_nack_ms.clone();
         tokio::spawn(async move {
-            run_pacer(pacer_connection, pace_rx, pacer_kbps).await;
+            run_pacer(
+                pacer_connection,
+                pace_rx,
+                pacer_kbps,
+                pacer_active,
+                pacer_last_nack,
+            )
+            .await;
         });
     }
 
@@ -506,8 +534,6 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
                             {
                                 match message.t.as_str() {
                                     "keyframe" | "k" => {
-                                        lossy_until =
-                                            Some(Instant::now() + Duration::from_secs(5));
                                         let _ =
                                             state.stream_manager.request_keyframe().await;
                                     }
@@ -528,6 +554,12 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
                                     "nack" => {
                                         nack_count += 1;
                                         lossy_until = Some(Instant::now() + Duration::from_secs(5));
+                                        last_nack_ms.store(
+                                            crate::utils::clock::elapsed_ms() as u64,
+                                            Ordering::Relaxed,
+                                        );
+                                        // 不启用 pacing：实验台证明低于实际速率的 pacing 会积压
+                                        pacing_active.store(false, Ordering::Relaxed);
                                         if let Some((_, pts_us, frame)) = retained
                                             .iter()
                                             .find(|(seq, _, _)| *seq == message.seq)
@@ -604,7 +636,17 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
                     });
                     continue;
                 }
-                enqueue_video_fragments(&pace_tx, seq, key, pts_us, data, false);
+                enqueue_video_fragments(
+                    &pace_tx,
+                    seq,
+                    key,
+                    pts_us,
+                    data,
+                    false,
+                    lossy_until
+                        .map(|until| until > Instant::now())
+                        .unwrap_or(false),
+                );
                 retained.push_back((seq, pts_us, frame.clone()));
                 while retained.len() > MAX_RETAINED_FRAMES {
                     retained.pop_front();

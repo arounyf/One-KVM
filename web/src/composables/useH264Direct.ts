@@ -157,6 +157,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     lossFramesWindow,
     nackTotal,
     waitKeyframeDrops,
+    transport: stats.value.transport,
     playbackDelayMs: playbackDelayMs(),
     lastDroppedFrames,
     transportAudio: transportAudio.value,
@@ -461,7 +462,8 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
         requestKeyframe()
         continue
       }
-      if (age > NACK_FIRST_MS && entry.nacks < MAX_NACK_ATTEMPTS) {
+      const firstNackMs = entry.parities.size > 0 ? 60 : NACK_FIRST_MS
+      if (age > firstNackMs && entry.nacks < MAX_NACK_ATTEMPTS) {
         const missing: number[] = []
         for (let i = 0; i < entry.total; i++) {
           if (!entry.parts[i]) missing.push(i)
