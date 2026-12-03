@@ -49,6 +49,9 @@ pub struct OfferRequest {
     pub sdp: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// 内网/异地组网访问：本次会话不要使用 TURN
+    #[serde(default)]
+    pub host_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

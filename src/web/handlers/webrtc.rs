@@ -42,10 +42,10 @@ pub async fn webrtc_offer(
         if webrtc.get_session(client_id).await.is_some() {
             client_id.clone()
         } else {
-            webrtc.create_session().await?
+            webrtc.create_session_with_turn(!req.host_only).await?
         }
     } else {
-        webrtc.create_session().await?
+        webrtc.create_session_with_turn(!req.host_only).await?
     };
 
     // Handle offer
@@ -163,9 +163,18 @@ pub async fn webrtc_ice_servers(State(state): State<Arc<AppState>>) -> Json<IceS
             });
         }
 
-        // 定制版:不下发 TURN。用户网络已通(能打开后台)时不需要中继,
-        // 下发 TURN 只会让浏览器在直连失败时静默走中继,产生大流量。
-        let _ = turn_server;
+        // 恢复 TURN：只有用户显式配置时才下发，默认不预装
+        if let Some(turn) = turn_server {
+            let username = non_empty_config_value(&config.stream.turn_username)
+                .map(str::to_string);
+            let credential = non_empty_config_value(&config.stream.turn_password)
+                .map(str::to_string);
+            ice_servers.push(IceServerInfo {
+                urls: vec![turn.to_string()],
+                username,
+                credential,
+            });
+        }
     } else {
         // No custom servers — baked-in public STUN
         ice_servers.push(IceServerInfo {
@@ -173,7 +182,6 @@ pub async fn webrtc_ice_servers(State(state): State<Arc<AppState>>) -> Json<IceS
             username: None,
             credential: None,
         });
-        // Note: TURN servers are not provided - users must configure their own
     }
 
     let mdns_mode = mdns_mode();

@@ -1496,10 +1496,9 @@ async function saveVideoCard(card: 'capture' | 'encoder' | 'connection') {
     } else {
       await configStore.updateStream({
         stun_server: config.value.stun_server.trim(),
-        // 定制版已去掉 TURN:保存时清空,避免旧配置残留
-        turn_server: '',
-        turn_username: '',
-        turn_password: '',
+        turn_server: config.value.turn_server.trim(),
+        turn_username: config.value.turn_username.trim(),
+        turn_password: config.value.turn_password.trim(),
       })
     }
     toast.success(t('settingsUi.saveDone'))
@@ -2990,6 +2989,22 @@ watch(isWindows, () => {
                     v-model="config.stun_server"
                     :placeholder="t('settings.stunServerPlaceholder')"
                   />
+                </div>
+                <div class="settings-field space-y-2">
+                  <Label for="turn-server">{{ t('settings.turnServer') }}</Label>
+                  <Input
+                    id="turn-server"
+                    v-model="config.turn_server"
+                    :placeholder="t('settings.turnServerPlaceholder')"
+                  />
+                </div>
+                <div class="settings-field space-y-2">
+                  <Label for="turn-username">{{ t('settings.turnUsername') }}</Label>
+                  <Input id="turn-username" v-model="config.turn_username" />
+                </div>
+                <div class="settings-field space-y-2">
+                  <Label for="turn-password">{{ t('settings.turnPassword') }}</Label>
+                  <Input id="turn-password" type="password" v-model="config.turn_password" />
                 </div>
               </CardContent>
             </Card>

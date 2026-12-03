@@ -464,7 +464,8 @@ async function connect(): Promise<boolean> {
       setConnectStage('waiting_server_answer')
 
       // Do not pass client_id here: each connect creates a fresh session.
-      const response = await webrtcApi.offer(offer.sdp!, abortController.signal)
+      const hostOnly = isPrivateOrOverlayHost()
+      const response = await webrtcApi.offer(offer.sdp!, hostOnly, abortController.signal)
       if (abortController.signal.aborted) return false
       sessionId = response.session_id
       sessionIdRef.value = response.session_id

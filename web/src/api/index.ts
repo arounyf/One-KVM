@@ -382,10 +382,10 @@ export const webrtcApi = {
   createSession: () =>
     request<{ session_id: string }>('/webrtc/session', { method: 'POST' }),
 
-  offer: (sdp: string, signal?: AbortSignal) =>
+  offer: (sdp: string, hostOnly: boolean, signal?: AbortSignal) =>
     request<{ sdp: string; session_id: string; ice_candidates: IceCandidate[] }>('/webrtc/offer', {
       method: 'POST',
-      body: JSON.stringify({ sdp }),
+      body: JSON.stringify({ sdp, host_only: hostOnly }),
       signal,
     }, { toastOnError: false }),
 

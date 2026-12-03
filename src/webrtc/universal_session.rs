@@ -252,13 +252,14 @@ impl UniversalSession {
                 ..Default::default()
             });
         }
-        // 定制版:设备侧不再加入 TURN 服务器,只保留 STUN(可选)。
-        // 没有 relay 候选,ICE 只能走 host/srflx 直连。
-        if !config.webrtc.turn_servers.is_empty() {
-            info!(
-                "Ignoring {} TURN server(s): relay removed in custom build",
-                config.webrtc.turn_servers.len()
-            );
+        for turn in &config.webrtc.turn_servers {
+            ice_servers.push(RTCIceServer {
+                urls: turn.urls.clone(),
+                username: turn.username.clone(),
+                credential: turn.credential.clone(),
+                ..Default::default()
+            });
+            info!("Using TURN server: {:?}", turn.urls);
         }
 
         let rtc_config = RTCConfiguration {

@@ -1036,6 +1036,11 @@ impl WebRtcStreamer {
 
     /// Create a new WebRTC session
     pub async fn create_session(&self) -> Result<String> {
+        self.create_session_with_turn(true).await
+    }
+
+    /// Create a session; `use_turn=false` for private/overlay clients.
+    pub async fn create_session_with_turn(&self, use_turn: bool) -> Result<String> {
         let session_id = uuid::Uuid::new_v4().to_string();
         let codec = *self.video_codec.read().await;
 
@@ -1044,8 +1049,12 @@ impl WebRtcStreamer {
 
         // Create session config
         let config = self.config.read().await;
+        let mut webrtc_config = config.webrtc.clone();
+        if !use_turn {
+            webrtc_config.turn_servers.clear();
+        }
         let session_config = UniversalSessionConfig {
-            webrtc: config.webrtc.clone(),
+            webrtc: webrtc_config,
             codec: Self::codec_type_to_encoder_type(codec),
             resolution: config.resolution,
             input_format: config.input_format,
