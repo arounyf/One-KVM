@@ -100,14 +100,13 @@ fn linux_support_v4l2m2m() -> bool {
 }
 
 /// Allwinner VE encoder (libvencoder, vendor 6.6 kernel exposes ve2 here).
-#[cfg(target_os = "linux")]
 fn linux_support_allwinner() -> bool {
-    std::path::Path::new("/dev/cedar_dev_ve2").exists()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn linux_support_allwinner() -> bool {
-    false
+    cfg!(all(
+        feature = "allwinner",
+        target_os = "linux",
+        target_arch = "aarch64",
+        target_env = "gnu"
+    )) && std::path::Path::new("/dev/cedar_dev_ve2").exists()
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -282,6 +281,8 @@ fn enumerate_candidate_codecs(ctx: &EncodeContext) -> Vec<CodecInfo> {
 
     codecs.retain(|codec| {
         !(ctx.pixfmt == AVPixelFormat::AV_PIX_FMT_YUV420P as i32 && codec.name.contains("qsv"))
+            && (!codec.name.starts_with("aw_")
+                || ctx.pixfmt == AVPixelFormat::AV_PIX_FMT_NV12 as i32)
     });
     codecs
 }

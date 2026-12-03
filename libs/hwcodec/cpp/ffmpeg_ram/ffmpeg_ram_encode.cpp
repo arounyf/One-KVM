@@ -11,6 +11,7 @@ extern "C" {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <new>
 #include <string>
 
 #include "common.h"
@@ -126,6 +127,10 @@ typedef void (*RamEncodePacketCallback)(void *packet, const uint8_t *data,
 
 class FFmpegRamEncoder {
 public:
+#ifdef ONE_KVM_ALLWINNER_VENC
+  void *allwinner_ = nullptr;
+  FFmpegRamEncoder() = default;
+#endif
   AVCodecContext *c_ = NULL;
   AVFrame *frame_ = NULL;
   AVPacket *pkt_ = NULL;
@@ -645,7 +650,7 @@ extern "C" int aw_venc_encode_packet(void *encoder, const uint8_t *data,
 extern "C" int aw_venc_set_bitrate(void *encoder, int kbs);
 extern "C" void aw_venc_request_keyframe(void *encoder);
 extern "C" void aw_venc_free(void *encoder);
-extern "C" int aw_venc_is(void *encoder);
+extern "C" const char *aw_venc_last_error(void);
 #endif
 
 extern "C" FFmpegRamEncoder *
@@ -657,9 +662,23 @@ ffmpeg_ram_new_encoder(const char *name, int width,
 #ifdef ONE_KVM_ALLWINNER_VENC
   /* Allwinner VE (libvencoder) encoder: see cpp/allwinner/allwinner_venc.cpp */
   if (name && strncmp(name, "aw_", 3) == 0) {
-    return reinterpret_cast<FFmpegRamEncoder *>(
-        aw_venc_new(name, width, height, fps, gop, kbs, linesize, offset,
-                    length, callback));
+    if (pixfmt != AV_PIX_FMT_NV12) {
+      set_encoder_last_error("Allwinner VE requires NV12 input");
+      return nullptr;
+    }
+    auto *encoder = new (std::nothrow) FFmpegRamEncoder();
+    if (!encoder) {
+      set_encoder_last_error("Could not allocate Allwinner VE encoder");
+      return nullptr;
+    }
+    encoder->allwinner_ = aw_venc_new(name, width, height, fps, gop, kbs,
+                                      linesize, offset, length, callback);
+    if (!encoder->allwinner_) {
+      set_encoder_last_error(aw_venc_last_error());
+      delete encoder;
+      return nullptr;
+    }
+    return encoder;
   }
 #endif
   FFmpegRamEncoder *encoder = NULL;
@@ -713,8 +732,8 @@ ffmpeg_ram_new_encoder(const char *name, int width,
 extern "C" int ffmpeg_ram_encode(FFmpegRamEncoder *encoder, const uint8_t *data,
                                  int length, const void *obj, uint64_t ms) {
 #ifdef ONE_KVM_ALLWINNER_VENC
-  if (aw_venc_is(encoder))
-    return aw_venc_encode(encoder, data, length, obj, (int64_t)ms);
+  if (encoder && encoder->allwinner_)
+    return aw_venc_encode(encoder->allwinner_, data, length, obj, (int64_t)ms);
 #endif
   try {
     return encoder->encode(data, length, obj, ms);
@@ -726,8 +745,9 @@ extern "C" int ffmpeg_ram_encode(FFmpegRamEncoder *encoder, const uint8_t *data,
 
 extern "C" void ffmpeg_ram_free_encoder(FFmpegRamEncoder *encoder) {
 #ifdef ONE_KVM_ALLWINNER_VENC
-  if (aw_venc_is(encoder)) {
-    aw_venc_free(encoder);
+  if (encoder && encoder->allwinner_) {
+    aw_venc_free(encoder->allwinner_);
+    delete encoder;
     return;
   }
 #endif
@@ -747,8 +767,8 @@ extern "C" int ffmpeg_ram_encode_packet(FFmpegRamEncoder *encoder,
                                         const void *obj, uint64_t ms,
                                         RamEncodePacketCallback callback) {
 #ifdef ONE_KVM_ALLWINNER_VENC
-  if (aw_venc_is(encoder))
-    return aw_venc_encode_packet(encoder, data, length, obj, (int64_t)ms,
+  if (encoder && encoder->allwinner_)
+    return aw_venc_encode_packet(encoder->allwinner_, data, length, obj, (int64_t)ms,
                                  callback);
 #endif
   try {
@@ -776,10 +796,10 @@ extern "C" int ffmpeg_ram_encode_owned_packet(
     return AVERROR(EINVAL);
   }
 #ifdef ONE_KVM_ALLWINNER_VENC
-  if (aw_venc_is(encoder)) {
+  if (encoder->allwinner_) {
     /* The vendor encoder copies synchronously, so the input can be released
      * as soon as the frame has been submitted. */
-    int ret = aw_venc_encode_packet(encoder, data, length, obj, (int64_t)ms,
+    int ret = aw_venc_encode_packet(encoder->allwinner_, data, length, obj, (int64_t)ms,
                                     callback);
     release(owner, const_cast<uint8_t *>(data));
     return ret;
@@ -797,8 +817,8 @@ extern "C" int ffmpeg_ram_encode_owned_packet(
 
 extern "C" int ffmpeg_ram_set_bitrate(FFmpegRamEncoder *encoder, int kbs) {
 #ifdef ONE_KVM_ALLWINNER_VENC
-  if (aw_venc_is(encoder))
-    return aw_venc_set_bitrate(encoder, kbs);
+  if (encoder && encoder->allwinner_)
+    return aw_venc_set_bitrate(encoder->allwinner_, kbs);
 #endif
   try {
     return encoder->set_bitrate(kbs);
@@ -810,8 +830,8 @@ extern "C" int ffmpeg_ram_set_bitrate(FFmpegRamEncoder *encoder, int kbs) {
 
 extern "C" void ffmpeg_ram_request_keyframe(FFmpegRamEncoder *encoder) {
 #ifdef ONE_KVM_ALLWINNER_VENC
-  if (aw_venc_is(encoder)) {
-    aw_venc_request_keyframe(encoder);
+  if (encoder && encoder->allwinner_) {
+    aw_venc_request_keyframe(encoder->allwinner_);
     return;
   }
 #endif

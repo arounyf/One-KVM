@@ -2,17 +2,16 @@
 //
 // Allwinner VE encoder backend for one-kvm hwcodec (A733 / ve2).
 //
-// This wraps the vendor libvencoder (libvenc_codec/libvencoder on the Radxa
-// Debian image) behind a small C API that the Rust side can call. The call
-// sequence and parameter values were reverse-engineered from vencoderdemo
-// with an LD_PRELOAD shim; see a7z/ve-enc/VENDOR-API.md.
+// Uses the libvencoder API and the parameter setup of the vendor's A733 demo.
 //
 // Only built for aarch64 (guarded by ONE_KVM_ALLWINNER_VENC in build.rs).
 
 #include <cstdint>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 #include <unistd.h>
 
@@ -45,7 +44,6 @@ struct AwVenc {
 	int fps;
 	int kbs;
 	int gop;
-	int linesize[8];
 	int offset[8];
 	int length;
 	AwEncodeCallback callback;
@@ -118,7 +116,8 @@ void *aw_venc_new(const char *name, int width, int height, int fps, int gop,
 		  int kbps, int *linesize, int *offset, int *length,
 		  AwEncodeCallback callback)
 {
-	if (!name || width <= 0 || height <= 0) {
+	if (!name || width <= 0 || height <= 0 || (width & 1) || (height & 1) ||
+	    height > INT_MAX - 31 || (int64_t)width * ((height + 31) & ~31) > INT_MAX / 2) {
 		aw_set_error(NULL, "bad arguments");
 		return NULL;
 	}
@@ -147,11 +146,16 @@ void *aw_venc_new(const char *name, int width, int height, int fps, int gop,
 		delete e;
 		return NULL;
 	}
-	CdcMemOpen(e->memops);
+	if (CdcMemOpen(e->memops) != 0) {
+		aw_set_error(e, "CdcMemOpen failed");
+		delete e;
+		return NULL;
+	}
 
 	e->enc = VideoEncCreate((VENC_CODEC_TYPE)e->codec);
 	if (!e->enc) {
 		aw_set_error(e, "VideoEncCreate failed");
+		CdcMemClose(e->memops);
 		delete e;
 		return NULL;
 	}
@@ -229,6 +233,9 @@ void *aw_venc_new(const char *name, int width, int height, int fps, int gop,
 
 	if (VideoEncInit(e->enc, &base) != 0) {
 		aw_set_error(e, "VideoEncInit failed");
+		VideoEncDestroy(e->enc);
+		CdcMemClose(e->memops);
+		delete e;
 		return NULL;
 	}
 
@@ -263,6 +270,10 @@ void *aw_venc_new(const char *name, int width, int height, int fps, int gop,
 	bp.nSizeC = e->stride * e->aligned_h / 2;
 	if (AllocInputBuffer(e->enc, &bp) != 0) {
 		aw_set_error(e, "AllocInputBuffer failed");
+		VideoEncUnInit(e->enc);
+		VideoEncDestroy(e->enc);
+		CdcMemClose(e->memops);
+		delete e;
 		return NULL;
 	}
 
@@ -289,17 +300,11 @@ void *aw_venc_new(const char *name, int width, int height, int fps, int gop,
 	e->offset[1] = e->stride * e->height;
 	for (int i = 2; i < 8; i++)
 		e->offset[i] = 0;
+	e->length = e->stride * e->height + e->stride * e->height / 2;
 	if (length)
-		*length = e->stride * e->height * 3 / 2;
+		*length = e->length;
 
 	return e;
-}
-
-int aw_venc_is(void *opaque)
-{
-	AwVenc *e = (AwVenc *)opaque;
-
-	return e && e->magic == AW_VENC_MAGIC;
 }
 
 /*
@@ -366,7 +371,7 @@ static void aw_emit(AwVenc *e, const uint8_t *data, int len, int64_t pts,
 static int aw_encode_internal(AwVenc *e, const uint8_t *data, int len,
 			      int64_t ms)
 {
-	if (!e || e->magic != AW_VENC_MAGIC || !data)
+	if (!e || e->magic != AW_VENC_MAGIC || !data || len < e->length)
 		return -1;
 
 	/* A keyframe request must reach the encoder before this frame is sent. */
@@ -383,28 +388,9 @@ static int aw_encode_internal(AwVenc *e, const uint8_t *data, int len,
 		return -1;
 	}
 
-	/*
-	 * Input is NV12. Use the layout we advertised, but never read past the
-	 * caller's buffer: probing passes a packed NV12 frame whose length may
-	 * be smaller than our aligned layout.
-	 */
-	{
-		int y_size = e->width * e->height;
-		int uv_size = y_size / 2;
-		int y_off = e->offset[0];
-		int uv_off = e->offset[1];
-
-		if (len > 0 && y_off + y_size > len)
-			y_off = 0;
-		if (len > 0 && uv_off + uv_size > len)
-			uv_off = (y_off == 0) ? y_size : 0;
-		if (len > 0 && uv_off + uv_size > len)
-			uv_size = len > uv_off ? len - uv_off : 0;
-
-		memcpy(in.pAddrVirY, data + y_off, y_size);
-		if (uv_size > 0)
-			memcpy(in.pAddrVirC, data + uv_off, uv_size);
-	}
+	const int y_size = e->offset[1];
+	memcpy(in.pAddrVirY, data, y_size);
+	memcpy(in.pAddrVirC, data + y_size, y_size / 2);
 
 	in.nPts = (int64_t)(ms > 0 ? ms : e->frame_index * 1000 / e->fps);
 	/* Flush the CPU cache so the VE's DMA reads the freshly written pixels. */
@@ -439,74 +425,37 @@ static int aw_encode_internal(AwVenc *e, const uint8_t *data, int len,
 		if (GetOneBitstreamFrame(e->enc, &out) != 0)
 			break;
 
-		/*
-		 * hwcodec's probe requires exactly one key frame per encode call, so
-		 * prepend VPS/SPS/PPS to the first frame instead of emitting it as a
-		 * separate callback.
-		 */
-		if (!e->header_sent && e->header_len > 0) {
-			int total = e->header_len + out.nSize0 + out.nSize1;
-			uint8_t *merged = (uint8_t *)malloc(total > 0 ? total : 1);
-			if (merged) {
-				memcpy(merged, e->header, e->header_len);
-				if (out.pData0 && out.nSize0)
-					memcpy(merged + e->header_len, out.pData0,
-					       out.nSize0);
-				if (out.pData1 && out.nSize1)
-					memcpy(merged + e->header_len + out.nSize0,
-					       out.pData1, out.nSize1);
-				aw_emit(e, merged, total, out.nPts, 1);
+		// Merge the fragments so a split NAL stays within one access unit.
+		const uint8_t *parts[] = {out.pData0, out.pData1, out.pData2};
+		const unsigned sizes[] = {out.nSize0, out.nSize1, out.nSize2};
+		const int header_len = e->header_sent ? 0 : e->header_len;
+		size_t payload_len = 0;
+		bool valid = true;
+		for (int part = 0; part < 3; part++) {
+			if (sizes[part] && !parts[part])
+				valid = false;
+			payload_len += sizes[part];
+		}
+		if (valid && payload_len != 0 && payload_len <= (size_t)(INT_MAX - header_len)) {
+			if (header_len == 0 && sizes[0] == payload_len) {
+				aw_emit(e, parts[0], sizes[0], out.nPts,
+					aw_is_keyframe(parts[0], sizes[0], e->codec));
+			} else if (auto *merged = static_cast<uint8_t *>(malloc(header_len + payload_len))) {
+				memcpy(merged, e->header, header_len);
+				size_t offset = header_len;
+				for (int part = 0; part < 3; part++) {
+					if (sizes[part]) {
+						memcpy(merged + offset, parts[part], sizes[part]);
+						offset += sizes[part];
+					}
+				}
+				aw_emit(e, merged, offset, out.nPts,
+					aw_is_keyframe(merged, offset, e->codec));
+				e->header_sent = 1;
 				free(merged);
 			}
-			e->header_sent = 1;
-		} else {
-			/*
-			 * The vendor may split one access unit across pData0/pData1
-			 * (plus nSize2/pData2). Emit them as a single buffer so a split
-			 * NAL is never handed to the muxer as a separate packet.
-			 */
-			int parts = 0;
-			if (out.pData0 && out.nSize0)
-				parts++;
-			if (out.pData1 && out.nSize1)
-				parts++;
-			if (out.pData2 && out.nSize2)
-				parts++;
-			if (parts <= 1) {
-				if (out.pData0 && out.nSize0)
-					aw_emit(e, out.pData0, out.nSize0, out.nPts,
-						aw_is_keyframe(out.pData0,
-							       out.nSize0,
-							       e->codec));
-				else if (out.pData1 && out.nSize1)
-					aw_emit(e, out.pData1, out.nSize1, out.nPts,
-						aw_is_keyframe(out.pData1,
-							       out.nSize1,
-							       e->codec));
-			} else {
-				int total = out.nSize0 + out.nSize1 + out.nSize2;
-				uint8_t *merged = (uint8_t *)malloc(total);
-				if (merged) {
-					int off = 0;
-					if (out.pData0 && out.nSize0) {
-						memcpy(merged + off, out.pData0, out.nSize0);
-						off += out.nSize0;
-					}
-					if (out.pData1 && out.nSize1) {
-						memcpy(merged + off, out.pData1, out.nSize1);
-						off += out.nSize1;
-					}
-					if (out.pData2 && out.nSize2) {
-						memcpy(merged + off, out.pData2, out.nSize2);
-						off += out.nSize2;
-					}
-					aw_emit(e, merged, off, out.nPts,
-						aw_is_keyframe(merged, off,
-							       e->codec));
-					free(merged);
-				}
-			}
 		}
+
 		FreeOneBitStreamFrame(e->enc, &out);
 	}
 
