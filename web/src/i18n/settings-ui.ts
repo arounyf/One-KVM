@@ -26,6 +26,7 @@ export const settingsUiZh = {
   edidHelp:
     '保存采集设置后生效。切换 EDID 时 HDMI 会断开约 2 秒，被控机会把它当成换了一台显示器。',
   saveEncoder: '保存编码设置',
+  saveVideoCodecs: '保存编解码设置',
   saveConnection: '保存连接设置',
   load: '系统监控',
   loadHelp:
@@ -104,6 +105,7 @@ export const settingsUiEn = {
   edidHelp:
     'Applies when you save capture settings. HDMI drops for about 2 seconds while switching, so the target sees a new display.',
   saveEncoder: 'Save encoder',
+  saveVideoCodecs: 'Save video codecs',
   saveConnection: 'Save connection',
   load: 'System monitoring',
   loadHelp:

@@ -497,6 +497,8 @@ export default {
     switchingResolution: 'Loading video…',
     switchingResolutionHint: 'Waiting for the video signal, please wait…',
     streamError: 'Stream error',
+    mjpegHardwareUnavailable: 'This device has no available MJPEG hardware decoder.',
+    mjpegHardwareFailed: 'MJPEG hardware decoding failed. Check the device and input format.',
     // Four canonical video states (backend StreamStateChanged: streaming /
     // no_signal / device_lost / device_busy).  `reason` provides optional
     // fine-grained diagnostic sub-text.
@@ -926,7 +928,10 @@ export default {
     resolution: 'Resolution',
     frameRate: 'Frame Rate',
     encoderBackend: 'Video Encoder',
-    encoderBackendDesc: 'Select the encoder backend used for WebRTC streaming',
+    videoCodecs: 'Video codecs',
+    videoCodecsDesc: 'Configure the WebRTC video encoder and MJPEG capture decoder',
+    mjpegDecoder: 'MJPEG decoder',
+    mjpegDecoderDesc: 'Software decoding is the default. Hardware decoding requires device and driver support. If it fails, the stream displays an error.',
     backend: 'Backend',
     autoRecommended: 'Auto (Recommended)',
     software: 'Software',

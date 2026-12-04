@@ -54,6 +54,7 @@ pub struct WebRtcStreamerConfig {
     pub fps: u32,
     pub audio_enabled: bool,
     pub encoder_backend: Option<EncoderBackend>,
+    pub decoder: crate::config::VideoDecoderMode,
 }
 
 impl Default for WebRtcStreamerConfig {
@@ -68,6 +69,7 @@ impl Default for WebRtcStreamerConfig {
             fps: 30,
             audio_enabled: false,
             encoder_backend: None,
+            decoder: Default::default(),
         }
     }
 }
@@ -526,6 +528,7 @@ impl WebRtcStreamer {
                 bitrate_preset: config.bitrate_profiles.resolve(config.bitrate_preset),
                 fps: config.fps,
                 encoder_backend: config.encoder_backend,
+                decoder: config.decoder,
             }
         };
 
@@ -929,29 +932,21 @@ impl WebRtcStreamer {
         self.notify_device_info_dirty().await;
     }
 
-    /// Update encoder backend (software/hardware selection)
-    pub async fn update_encoder_backend(&self, encoder_backend: Option<EncoderBackend>) {
-        // Close all existing sessions - they need to reconnect with new encoder
-        let session_count = self.close_all_sessions().await;
-        if session_count > 0 {
-            info!(
-                "Closed {} existing sessions due to encoder backend change",
-                session_count
-            );
+    pub async fn update_video_codecs(
+        &self,
+        encoder_backend: Option<EncoderBackend>,
+        decoder: crate::config::VideoDecoderMode,
+    ) -> Result<()> {
+        // A viewer may reconnect as soon as its old session closes.
+        {
+            let mut config = self.config.write().await;
+            config.encoder_backend = encoder_backend;
+            config.decoder = decoder;
         }
-        if let Err(error) = self.stop_video_pipeline_and_release().await {
-            warn!(
-                "Failed to release video pipeline for encoder backend change: {}",
-                error
-            );
-            return;
-        }
-
-        // Update config
-        let mut config = self.config.write().await;
-        config.encoder_backend = encoder_backend;
-
-        info!("WebRTC encoder backend updated: {:?}", encoder_backend);
+        self.close_all_sessions().await;
+        self.stop_video_pipeline_and_release().await?;
+        info!("WebRTC codec settings updated: encoder={encoder_backend:?}, MJPEG decoder={decoder:?}");
+        Ok(())
     }
 
     /// Check if current encoder configuration uses hardware encoding

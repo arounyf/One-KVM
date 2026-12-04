@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import { Loader2, Save } from 'lucide-vue-next'
 import { streamApi, type EncoderBackendInfo } from '@/api'
-import { EncoderType } from '@/types/generated'
+import { EncoderType, VideoDecoderMode } from '@/types/generated'
 import { useConfigStore } from '@/stores/config'
 import CaptureActivityControl from '@/components/CaptureActivityControl.vue'
 import CardTitle from '@/components/SettingsCardTitle.vue'
@@ -22,6 +22,7 @@ const config = ref({
   bitrate_speed_kbps: 1000,
   bitrate_balanced_kbps: 4000,
   bitrate_quality_kbps: 8000,
+  decoder: VideoDecoderMode.Software,
   webrtc_udp_port_range: '',
   stun_server: '',
   turn_server: '',
@@ -50,6 +51,7 @@ async function saveVideoCard(card: 'encoder' | 'connection') {
           balanced_kbps: Math.max(256, Number(config.value.bitrate_balanced_kbps) || 4000),
           quality_kbps: Math.max(256, Number(config.value.bitrate_quality_kbps) || 8000),
         },
+        decoder: config.value.decoder,
       })
     } else {
       await configStore.updateStream({
@@ -79,6 +81,7 @@ async function loadStreamConfig() {
       bitrate_speed_kbps: stream.bitrate_profiles?.speed_kbps ?? 1000,
       bitrate_balanced_kbps: stream.bitrate_profiles?.balanced_kbps ?? 4000,
       bitrate_quality_kbps: stream.bitrate_profiles?.quality_kbps ?? 8000,
+      decoder: stream.decoder ?? VideoDecoderMode.Software,
       webrtc_udp_port_range: stream.webrtc_udp_port_range ?? '',
       stun_server: stream.stun_server || '',
       turn_server: stream.turn_server || '',
@@ -108,8 +111,8 @@ watch(() => props.active, async (active) => {
   <!-- Encoder Settings -->
   <Card>
     <CardHeader class="settings-card-heading"
-      ><CardTitle :help="t('settings.encoderBackendDesc')">{{
-        t('settings.encoderBackend')
+      ><CardTitle :help="t('settings.videoCodecsDesc')">{{
+        t('settings.videoCodecs')
       }}</CardTitle>
       <div class="settings-card-actions">
         <div class="settings-save-action">
@@ -117,14 +120,14 @@ watch(() => props.active, async (active) => {
             ><Loader2 v-if="videoSaving === 'encoder'" class="size-4 animate-spin" /><Save
               v-else
               class="size-4"
-            />{{ t('settingsUi.saveEncoder') }}</Button
+            />{{ t('settingsUi.saveVideoCodecs') }}</Button
           >
         </div>
       </div></CardHeader
     >
     <CardContent class="space-y-4">
       <div class="settings-field space-y-2">
-        <Label for="encoder-backend">{{ t('settings.backend') }}</Label>
+        <Label for="encoder-backend">{{ t('settings.encoderBackend') }}</Label>
         <Select v-model="config.encoder_backend">
           <SelectTrigger id="encoder-backend" class="w-full"
             ><SelectValue
@@ -196,6 +199,21 @@ watch(() => props.active, async (active) => {
             />
           </div>
         </div>
+      </div>
+      <div class="settings-field space-y-2">
+        <Label for="mjpeg-decoder">{{ t('settings.mjpegDecoder') }}</Label>
+        <Select v-model="config.decoder">
+          <SelectTrigger id="mjpeg-decoder" class="w-full" aria-describedby="mjpeg-decoder-desc">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem :value="VideoDecoderMode.Software">{{ t('settings.software') }}</SelectItem>
+            <SelectItem :value="VideoDecoderMode.Hardware">{{ t('settings.hardware') }}</SelectItem>
+          </SelectContent>
+        </Select>
+        <p id="mjpeg-decoder-desc" class="text-xs text-muted-foreground">
+          {{ t('settings.mjpegDecoderDesc') }}
+        </p>
       </div>
     </CardContent>
   </Card>
