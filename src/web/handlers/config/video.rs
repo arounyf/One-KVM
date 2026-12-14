@@ -38,7 +38,13 @@ pub async fn update_video_config(
             req.ignore_source_following_parameters();
         }
     }
+    if let Some(ref edid) = req.edid {
+        crate::video::edid::normalize(edid)
+            .map_err(|error| crate::error::AppError::BadRequest(format!("EDID: {error}")))?;
+    }
     req.validate()?;
+
+    let old_edid = state.config.get().video.edid.clone();
 
     let _apply_guard = try_apply_lock(&state.config_apply_locks.video, "video")?;
 
@@ -50,6 +56,17 @@ pub async fn update_video_config(
         .await?;
 
     let new_video_config = state.config.get().video.clone();
+    crate::video::loopout::set_enabled(new_video_config.loop_out_enabled);
+    if new_video_config.edid != old_edid {
+        if let Err(error) = crate::video::edid::apply(&new_video_config.edid) {
+            tracing::warn!("edid: failed to apply: {}", error);
+        }
+    }
+    if new_video_config.loop_out_enabled {
+        if let Err(error) = state.stream_manager.start().await {
+            tracing::warn!("loop-out: failed to start capture: {}", error);
+        }
+    }
 
     apply_video_config(&state, &new_video_config).await?;
 

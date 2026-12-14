@@ -153,6 +153,26 @@ impl RuntimeBuilder {
             );
         }
 
+        if config.video.loop_out_enabled {
+            // 必须先置位：重试任务可能立刻执行，此时 main 里的 set_enabled 还没跑。
+            crate::video::loopout::set_enabled(true);
+            let sm = stream_manager.clone();
+            tokio::spawn(async move {
+                for _ in 0..30u32 {
+                    match sm.start().await {
+                        Ok(()) => {
+                            tracing::info!("loop-out: capture started at boot");
+                            break;
+                        }
+                        Err(error) => {
+                            tracing::debug!("loop-out: capture start retry: {}", error);
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        }
+                    }
+                }
+            });
+        }
+
         let state = AppState::new(
             db,
             config_store.clone(),
@@ -331,6 +351,7 @@ fn build_webrtc(
         input_format,
         fps: config.video.fps,
         bitrate_preset: config.stream.bitrate_preset,
+        bitrate_profiles: config.stream.bitrate_profiles,
         encoder_backend: crate::stream_encoder::encoder_type_to_backend(
             config.stream.encoder.clone(),
         ),

@@ -297,6 +297,7 @@ enum PipelineCmd {
     SetBitrateRaw {
         kbps: u32,
     },
+
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -742,22 +743,35 @@ impl SharedVideoPipeline {
                 (preset.bitrate_kbps(), preset.gop_size(state.fps))
             }
             PipelineCmd::SetBitrateRaw { kbps } => (kbps.max(256), state.fps.max(1)),
+
         };
 
         #[cfg(feature = "rkmpp")]
         if state.ffmpeg_hw_enabled {
             if let Some(ref mut pipeline) = state.ffmpeg_hw_pipeline {
-                pipeline
-                    .reconfigure(bitrate_kbps as i32, gop_size as i32)
-                    .map_err(|e| {
+                match pipeline.reconfigure(bitrate_kbps as i32, gop_size as i32) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
                         let detail = if e.is_empty() {
                             ffmpeg_hw_last_error()
                         } else {
                             e
                         };
-                        AppError::VideoError(format!("FFmpeg HW reconfigure failed: {}", detail))
-                    })?;
-                return Ok(());
+                        // 编码器是懒初始化的：新会话的 ABR 命令可能早于第一帧。
+                        // 此时不能把错误往上抛，否则管线会卡在 EAGAIN。
+                        if detail.contains("Encoder not initialized for reconfigure") {
+                            warn!(
+                                "FFmpeg HW not ready, deferring reconfigure to first frame: {}",
+                                detail
+                            );
+                            return Ok(());
+                        }
+                        return Err(AppError::VideoError(format!(
+                            "FFmpeg HW reconfigure failed: {}",
+                            detail
+                        )));
+                    }
+                }
             }
         }
 
@@ -1440,7 +1454,11 @@ impl SharedVideoPipeline {
                     }
 
                     let subscriber_count = pipeline.subscriber_count();
-                    if subscriber_count == 0 {
+                    // 环出常驻：没有观众时也要继续采集（帧在 CaptureStream::next_into
+                    // 里直接交给环出引擎），只是不进编码。
+                    let loopout_only =
+                        subscriber_count == 0 && crate::video::loopout::enabled();
+                    if subscriber_count == 0 && !loopout_only {
                         if no_subscribers_since.is_none() {
                             no_subscribers_since = Some(Instant::now());
                             trace!("No subscribers, starting grace period timer");
@@ -1459,7 +1477,8 @@ impl SharedVideoPipeline {
 
                         std::thread::sleep(Duration::from_millis(5));
                         continue;
-                    } else if no_subscribers_since.is_some() {
+                    }
+                    if no_subscribers_since.is_some() {
                         trace!("Subscriber connected, resetting grace period timer");
                         no_subscribers_since = None;
                     }
@@ -1751,6 +1770,12 @@ impl SharedVideoPipeline {
                         pixel_format,
                         active_fps,
                     ));
+
+                    // 环出常驻：没有观众时这一帧已经喂过环出引擎，归还缓冲后跳过编码。
+                    if subscriber_count == 0 {
+                        buffer_pool.put(owned);
+                        continue;
+                    }
 
                     if let Some(senders) = mjpeg_decode_senders.as_mut() {
                         let mut pending = Some(MjpegDecodeJob {

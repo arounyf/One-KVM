@@ -125,12 +125,44 @@ impl EncoderType {
 }
 
 #[typeshare]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BitrateProfiles {
+    pub speed_kbps: u32,
+    pub balanced_kbps: u32,
+    pub quality_kbps: u32,
+}
+
+impl Default for BitrateProfiles {
+    fn default() -> Self {
+        Self {
+            speed_kbps: 1000,
+            balanced_kbps: 4000,
+            quality_kbps: 8000,
+        }
+    }
+}
+
+impl BitrateProfiles {
+    /// 把命名预设解析成实际 kbps 的 Custom 预设。
+    pub fn resolve(&self, preset: BitratePreset) -> BitratePreset {
+        match preset {
+            BitratePreset::Speed => BitratePreset::Custom(self.speed_kbps.max(256)),
+            BitratePreset::Balanced => BitratePreset::Custom(self.balanced_kbps.max(256)),
+            BitratePreset::Quality => BitratePreset::Custom(self.quality_kbps.max(256)),
+            BitratePreset::Custom(kbps) => BitratePreset::Custom(kbps.max(256)),
+        }
+    }
+}
+
+#[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StreamConfig {
     pub mode: StreamMode,
     pub encoder: EncoderType,
     pub bitrate_preset: BitratePreset,
+    pub bitrate_profiles: BitrateProfiles,
     pub stun_server: Option<String>,
     pub turn_server: Option<String>,
     pub turn_username: Option<String>,
@@ -149,6 +181,7 @@ impl Default for StreamConfig {
             mode: StreamMode::Mjpeg,
             encoder: EncoderType::Auto,
             bitrate_preset: BitratePreset::Balanced,
+            bitrate_profiles: BitrateProfiles::default(),
             stun_server: None,
             turn_server: None,
             turn_username: None,

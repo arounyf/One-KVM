@@ -24,6 +24,7 @@ const props = defineProps<{
   fps: number | null
   compact?: boolean
   resolutionFpsInline?: boolean
+  spread?: boolean
   refreshing?: boolean
 }>()
 
@@ -46,20 +47,23 @@ const fpsChoices = computed(() => {
 <template>
   <template v-if="device?.control_mode === 'source_following'">
     <div v-if="device.input_status.state === 'locked'" class="space-y-2">
-      <dl class="grid grid-cols-3 gap-3 text-center" :class="compact ? 'text-xs' : 'text-sm'">
-        <div class="min-w-0 space-y-1">
+      <dl
+        class="grid grid-cols-3 gap-4"
+        :class="[compact ? 'text-xs' : 'text-sm', spread ? 'w-full' : '']"
+      >
+        <div class="min-w-0 space-y-1" :class="spread ? 'text-left' : undefined">
           <dt class="text-muted-foreground">{{ t('videoInput.format') }}</dt>
           <dd class="truncate font-medium" :title="device.input_status.format ?? ''">
             {{ device.input_status.format ?? '—' }}
           </dd>
         </div>
-        <div class="min-w-0 space-y-1">
+        <div class="min-w-0 space-y-1" :class="spread ? 'text-center' : undefined">
           <dt class="text-muted-foreground">{{ t('videoInput.resolution') }}</dt>
           <dd class="whitespace-nowrap font-medium">
             {{ device.input_status.width }}x{{ device.input_status.height }}
           </dd>
         </div>
-        <div class="min-w-0 space-y-1">
+        <div class="min-w-0 space-y-1" :class="spread ? 'text-right' : undefined">
           <dt class="text-muted-foreground">{{ t('videoInput.frameRate') }}</dt>
           <dd class="whitespace-nowrap font-medium">
             {{ device.input_status.fps === null ? '—' : formatFpsLabel(device.input_status.fps) }}

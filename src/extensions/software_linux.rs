@@ -17,5 +17,5 @@ pub fn binary_path(id: ExtensionId) -> PathBuf {
 }
 
 pub fn default_ttyd_shell() -> &'static str {
-    "/bin/bash"
+    "/bin/login"
 }

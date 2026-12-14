@@ -87,7 +87,21 @@ pub(crate) async fn apply_stream_config(
         state.webrtc.update_encoder_backend(encoder_backend).await;
     }
 
-    if options.force || old_config.bitrate_preset != new_config.bitrate_preset {
+    let profiles_changed = old_config.bitrate_profiles.speed_kbps
+        != new_config.bitrate_profiles.speed_kbps
+        || old_config.bitrate_profiles.balanced_kbps
+            != new_config.bitrate_profiles.balanced_kbps
+        || old_config.bitrate_profiles.quality_kbps
+            != new_config.bitrate_profiles.quality_kbps;
+
+    if options.force || profiles_changed {
+        state
+            .webrtc
+            .update_bitrate_profiles(new_config.bitrate_profiles)
+            .await;
+    }
+
+    if options.force || profiles_changed || old_config.bitrate_preset != new_config.bitrate_preset {
         state
             .stream_manager
             .set_bitrate_preset(new_config.bitrate_preset)

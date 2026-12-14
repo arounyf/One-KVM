@@ -3,14 +3,7 @@ import { ref, watch, onMounted, onUnmounted, nextTick, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Badge } from '@/components/ui/badge'
 import { Item, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item'
 import { Card } from '@/components/ui/card'
 import type { WebRTCStats } from '@/composables/useWebRTC'
@@ -405,20 +398,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <Sheet :open="props.open" @update:open="emit('update:open', $event)">
-    <SheetContent
-      side="right"
-      class="w-[90vw] max-w-[440px] gap-0 overflow-hidden border-l bg-background p-0"
-    >
-      <!-- Header -->
-      <SheetHeader class="shrink-0 border-b px-6 py-3">
-        <div class="flex items-center gap-2">
-          <SheetTitle class="text-base">{{ t('stats.title') }}</SheetTitle>
-          <Badge variant="secondary">WebRTC</Badge>
-        </div>
-      </SheetHeader>
-
-      <ScrollArea class="min-h-0 flex-1">
+  <div class="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
+    <ScrollArea class="min-h-0 flex-1">
         <div class="px-6 py-4 space-y-6">
           <!-- Video Information -->
           <div class="space-y-3">
@@ -541,9 +522,8 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
-      </ScrollArea>
-    </SheetContent>
-  </Sheet>
+    </ScrollArea>
+  </div>
 </template>
 
 <style>

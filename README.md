@@ -4,10 +4,7 @@
 
   <p><a href="README.md">简体中文</a> · <a href="README.en.md">English</a></p>
 
-  [![GitHub Release](https://img.shields.io/github/v/release/mofeng-git/One-KVM)](https://github.com/mofeng-git/One-KVM/releases)
-  [![GitHub stars](https://img.shields.io/github/stars/mofeng-git/One-KVM?style=social)](https://github.com/mofeng-git/One-KVM/stargazers)
-  [![GitHub forks](https://img.shields.io/github/forks/mofeng-git/One-KVM?style=social)](https://github.com/mofeng-git/One-KVM/network/members)
-  [![GitHub issues](https://img.shields.io/github/issues/mofeng-git/One-KVM)](https://github.com/mofeng-git/One-KVM/issues)
+  <a href="https://github.com/arounyf/One-KVM">项目仓库</a> · <a href="https://docs.runyf.cn/kvm/">使用文档</a>
 </div>
 
 ---
@@ -22,9 +19,9 @@
 - **轻量**：以二进制文件形式分发，无繁杂的依赖项，部署过程简单。
 - **易用**：无需手动编辑配置文件，参数设置均可通过网页界面完成。
 
-更多内容可访问 [One-KVM Rust 文档站点](https://docs.one-kvm.cn/)。
+更多内容可访问 [One-KVM Rust 文档站点](https://docs.runyf.cn/kvm/)。
 
-> **One-KVM Python** 已停止开发，如有需要可访问 <https://github.com/mofeng-git/One-KVM/tree/python>。
+> **One-KVM Python** 已停止开发。
 
 <div align="center">
 
@@ -54,7 +51,7 @@
 
 ## 安装使用
 
-构建产物见 [GitHub Releases](https://github.com/mofeng-git/One-KVM/releases)。以下为常见安装方式的简要步骤；**系统要求、硬件准备、Docker 环境变量与 USB OTG 等完整说明**请查阅 [One-KVM Rust 文档站点](https://docs.one-kvm.cn/)。
+构建产物见 [发布页](https://github.com/arounyf/One-KVM/releases)。以下为常见安装方式的简要步骤；**系统要求、硬件准备、Docker 环境变量与 USB OTG 等完整说明**请查阅 [One-KVM Rust 文档站点](https://docs.runyf.cn/kvm/)。
 
 ### 使用 deb 安装（Debian / Ubuntu）
 
@@ -92,7 +89,7 @@ One-KVM 已上架飞牛 **应用市场**，在 NAS 上直接搜索安装即可�
 ## 报告问题
 
 如果您发现了问题，请：
-1. 使用 [GitHub Issues](https://github.com/mofeng-git/One-KVM/issues) 报告，或加入 QQ 群聊反馈。
+1. 使用 [Issues](https://github.com/arounyf/One-KVM/issues) 报告，或加入 QQ 群聊反馈。
 2. 提供有帮助的错误信息和复现步骤
 3. 包含您使用的软件版本、硬件配置和系统信息
 
@@ -335,8 +332,6 @@ One-KVM 已上架飞牛 **应用市场**，在 NAS 上直接搜索安装即可�
 **云服务商**
 
 - **[林枫云](https://www.dkdun.cn)** - 赞助了本项目服务器
-
-  <img  height="128" alt="林枫云" src="https://docs.one-kvm.cn/img/36076FEFF0898A80EBD5756D28F4076C.png" />
 
   林枫云主营国内外地域的精品线路业务服务器、高主频游戏服务器和大带宽服务器。
 

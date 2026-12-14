@@ -41,6 +41,7 @@ impl BitratePreset {
         }
     }
 
+
     pub fn from_kbps(kbps: u32) -> Self {
         match kbps {
             0..=1500 => Self::Speed,

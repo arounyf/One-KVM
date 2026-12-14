@@ -389,7 +389,7 @@ pub async fn stream_codecs_list() -> Json<AvailableCodecsResponse> {
     // MJPEG is always available (HTTP streaming)
     codecs.push(VideoCodecInfo {
         id: "mjpeg".to_string(),
-        name: "MJPEG / HTTP".to_string(),
+        name: "MJPEG".to_string(),
         protocol: "http".to_string(),
         hardware: false,
         backend: Some("software".to_string()),
@@ -400,7 +400,7 @@ pub async fn stream_codecs_list() -> Json<AvailableCodecsResponse> {
     let h264_encoder = registry.best_available_encoder(VideoEncoderType::H264);
     codecs.push(VideoCodecInfo {
         id: "h264".to_string(),
-        name: "H.264 / WebRTC".to_string(),
+        name: "H.264".to_string(),
         protocol: "webrtc".to_string(),
         hardware: h264_encoder.map(|e| e.is_hardware).unwrap_or(false),
         backend: h264_encoder.map(|e| e.backend.to_string()),
@@ -411,7 +411,7 @@ pub async fn stream_codecs_list() -> Json<AvailableCodecsResponse> {
     let h265_encoder = registry.best_available_encoder(VideoEncoderType::H265);
     codecs.push(VideoCodecInfo {
         id: "h265".to_string(),
-        name: "H.265 / WebRTC".to_string(),
+        name: "H.265".to_string(),
         protocol: "webrtc".to_string(),
         hardware: h265_encoder.map(|e| e.is_hardware).unwrap_or(false),
         backend: h265_encoder.map(|e| e.backend.to_string()),
@@ -422,7 +422,7 @@ pub async fn stream_codecs_list() -> Json<AvailableCodecsResponse> {
     let vp8_encoder = registry.best_available_encoder(VideoEncoderType::VP8);
     codecs.push(VideoCodecInfo {
         id: "vp8".to_string(),
-        name: "VP8 / WebRTC".to_string(),
+        name: "VP8".to_string(),
         protocol: "webrtc".to_string(),
         hardware: vp8_encoder.map(|e| e.is_hardware).unwrap_or(false),
         backend: vp8_encoder.map(|e| e.backend.to_string()),
@@ -433,7 +433,7 @@ pub async fn stream_codecs_list() -> Json<AvailableCodecsResponse> {
     let vp9_encoder = registry.best_available_encoder(VideoEncoderType::VP9);
     codecs.push(VideoCodecInfo {
         id: "vp9".to_string(),
-        name: "VP9 / WebRTC".to_string(),
+        name: "VP9".to_string(),
         protocol: "webrtc".to_string(),
         hardware: vp9_encoder.map(|e| e.is_hardware).unwrap_or(false),
         backend: vp9_encoder.map(|e| e.backend.to_string()),

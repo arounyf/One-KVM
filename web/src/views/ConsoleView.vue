@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, onActivated, onDeactivated, computed, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useElementSize } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { useSystemStore } from '@/stores/system'
 import { useConfigStore } from '@/stores/config'
@@ -9,7 +10,7 @@ import { useWebSocket } from '@/composables/useWebSocket'
 import { useConsoleEvents } from '@/composables/useConsoleEvents'
 import { useHidWebSocket } from '@/composables/useHidWebSocket'
 import { useWebRTC } from '@/composables/useWebRTC'
-import { useH264Direct, isWebCodecsAvailable, isPrivateOrOverlayHost } from '@/composables/useH264Direct'
+import { useH264Direct, isWebCodecsAvailable } from '@/composables/useH264Direct'
 import { useVideoSession } from '@/composables/useVideoSession'
 import { useVideoScaling, type VideoRotation } from '@/composables/useVideoScaling'
 import { useFeatureVisibility } from '@/composables/useFeatureVisibility'
@@ -37,10 +38,11 @@ import ActionBar from '@/components/ActionBar.vue'
 import ConsoleHeaderActions from '@/components/ConsoleHeaderActions.vue'
 import { provideConsoleAppearance } from '@/composables/useConsoleAppearance'
 import ConsoleStatusSummary, { type ConsoleStatusItem } from '@/components/ConsoleStatusSummary.vue'
-import InfoBar from '@/components/InfoBar.vue'
 import VirtualKeyboard from '@/components/VirtualKeyboard.vue'
+import InfoBar from '@/components/InfoBar.vue'
 import StatsSheet from '@/components/StatsSheet.vue'
 import TerminalDialog from '@/components/TerminalDialog.vue'
+import KeyboardShortcutsPanel from '@/components/KeyboardShortcutsPanel.vue'
 import LanguageToggleButton from '@/components/LanguageToggleButton.vue'
 import BrandMark from '@/components/BrandMark.vue'
 import { Button } from '@/components/ui/button'
@@ -71,6 +73,7 @@ import {
   KeyRound,
   Loader2,
   Settings,
+  X,
 } from 'lucide-vue-next'
 
 const { t, te } = useI18n()
@@ -122,20 +125,26 @@ function setVideoRotation(rotation: VideoRotation) {
 const videoRef = ref<HTMLImageElement | null>(null)
 const webrtcVideoRef = ref<HTMLVideoElement | null>(null)
 const h264CanvasRef = ref<HTMLCanvasElement | null>(null)
-// auto: 私有/overlay 地址走直连;h264/webrtc 可手动强制
-const directTransport = ref<'auto' | 'h264' | 'webrtc'>(
-  ((typeof localStorage !== 'undefined' ? localStorage.getItem('videoTransport') : null) as
-    | 'auto'
-    | 'h264'
-    | 'webrtc'
-    | null) || 'auto',
+const storedTransport = typeof localStorage !== 'undefined'
+  ? localStorage.getItem('videoTransport')
+  : null
+// 只有显式选择 h264/host 才偏离原生 WebRTC；旧值 auto 归一为 webrtc
+const directTransport = ref<'h264' | 'webrtc' | 'host'>(
+  storedTransport === 'h264' || storedTransport === 'host' ? storedTransport : 'webrtc',
 )
+try {
+  if (storedTransport && storedTransport !== directTransport.value) {
+    localStorage.setItem('videoTransport', directTransport.value)
+  }
+} catch {
+  /* ignore */
+}
 const useDirectH264 = computed(
   () =>
     videoMode.value !== 'mjpeg' &&
     isWebCodecsAvailable() &&
-    (directTransport.value === 'h264' ||
-      (directTransport.value === 'auto' && isPrivateOrOverlayHost())),
+    // 私有/overlay 默认走 WebRTC host-only；直连必须手动选择
+    directTransport.value === 'h264',
 )
 const h264Direct = useH264Direct(h264CanvasRef)
 const videoContainerRef = ref<HTMLDivElement | null>(null)
@@ -291,7 +300,71 @@ function syncMouseModeFromConfig() {
 
 const virtualKeyboardVisible = ref(false)
 const virtualKeyboardAttached = ref(true)
-const statsSheetOpen = ref(false)
+type RightDockPanel = 'stats' | 'shortcuts'
+const rightDockPanel = ref<RightDockPanel | null>(null)
+const statsSheetOpen = computed(() => rightDockPanel.value === 'stats')
+const shortcutsPanelOpen = computed(() => rightDockPanel.value === 'shortcuts')
+const consoleRowRef = ref<HTMLDivElement | null>(null)
+const { width: consoleRowWidth, height: consoleRowHeight } = useElementSize(consoleRowRef)
+
+const CONSOLE_VIDEO_GUTTER = 24
+const CONSOLE_VIDEO_RIGHT_GAP = 24
+const CONSOLE_DOCK_MIN = 240
+const CONSOLE_DOCK_MAX = 720
+const PANEL_DOCK_MAX = 352
+const MANUAL_DOCK_MIN = 280
+const MANUAL_DOCK_MAX = 960
+const manualDockWidth = ref<number | null>(
+  Number(localStorage.getItem('consoleDockWidth')) || null,
+)
+function startDockResize(event: PointerEvent) {
+  const host = (event.currentTarget as HTMLElement).parentElement
+  if (!host) return
+  const target = event.currentTarget as HTMLElement
+  const startX = event.clientX
+  const startWidth = host.getBoundingClientRect().width
+  target.setPointerCapture(event.pointerId)
+  const move = (e: PointerEvent) => {
+    const raw = startWidth + (startX - e.clientX)
+    const max = Math.min(MANUAL_DOCK_MAX, Math.max(MANUAL_DOCK_MIN, consoleRowWidth.value * 0.75))
+    manualDockWidth.value = Math.round(Math.min(max, Math.max(MANUAL_DOCK_MIN, raw)))
+  }
+  const up = () => {
+    target.removeEventListener('pointermove', move)
+    target.removeEventListener('pointerup', up)
+    if (manualDockWidth.value) {
+      try { localStorage.setItem('consoleDockWidth', String(manualDockWidth.value)) } catch { /* ignore */ }
+    }
+  }
+  target.addEventListener('pointermove', move)
+  target.addEventListener('pointerup', up)
+}
+function resetDockWidth() {
+  manualDockWidth.value = null
+  try { localStorage.removeItem('consoleDockWidth') } catch { /* ignore */ }
+}
+
+// 视频先按行高做等比缩放，剩下的宽度全给右栏。
+// 打开右栏时视频保持满高，宽度不够时按比例缩小。
+const closingDockWidth = ref('0px')
+const rightDockWidth = computed(() => {
+  if (!rightDockPanel.value) return closingDockWidth.value
+  if (manualDockWidth.value) return `${manualDockWidth.value}px`
+  const size = videoSourceSize.value
+  const rowWidth = consoleRowWidth.value
+  const rowHeight = consoleRowHeight.value
+  if (!size || rowWidth <= 0 || rowHeight <= 0) return '416px'
+
+  const quarterTurn = videoRotation.value === 90 || videoRotation.value === 270
+  const sourceWidth = quarterTurn ? size.height : size.width
+  const sourceHeight = quarterTurn ? size.width : size.height
+  const idealVideoWidth = rowHeight * (sourceWidth / sourceHeight)
+  const available = rowWidth - idealVideoWidth
+    - CONSOLE_VIDEO_GUTTER - CONSOLE_VIDEO_RIGHT_GAP
+  const width = Math.min(CONSOLE_DOCK_MAX, Math.max(CONSOLE_DOCK_MIN, available))
+  const capped = Math.min(width, PANEL_DOCK_MAX)
+  return `${Math.round(capped)}px`
+})
 const showConnectionStats = computed(() => videoMode.value !== 'mjpeg')
 const virtualKeyboardConsumerEnabled = computed(() => {
   const hid = configStore.hid
@@ -357,15 +430,62 @@ const consoleStatusItems = computed<ConsoleStatusItem[]>(() => {
   return items
 })
 
-function openStatsSheet() {
-  if (showConnectionStats.value) {
-    statsSheetOpen.value = true
+let dockShiftTimer: number | undefined
+function clearDockShift() {
+  if (dockShiftTimer) {
+    window.clearTimeout(dockShiftTimer)
+    dockShiftTimer = undefined
+  }
+  const workspace = videoWorkspaceRef.value
+  if (workspace) {
+    workspace.style.transition = ''
+    workspace.style.transform = ''
   }
 }
 
+function setRightDock(panel: RightDockPanel | null) {
+  const video = videoContainerRef.value
+  const beforeLeft = video?.getBoundingClientRect().left ?? 0
+  clearDockShift()
+  if (rightDockPanel.value === 'shortcuts' && panel !== 'shortcuts' && shortcutBusy.value) {
+    cancelShortcut()
+  }
+  if (!panel && rightDockPanel.value) {
+    closingDockWidth.value = rightDockWidth.value
+  }
+  rightDockPanel.value = panel
+
+  const workspace = videoWorkspaceRef.value
+  if (!workspace || !video) return
+  nextTick(() => {
+    const afterLeft = video.getBoundingClientRect().left
+    const delta = beforeLeft - afterLeft
+    if (Math.abs(delta) < 0.5) return
+    workspace.style.transition = 'none'
+    workspace.style.transform = `translateX(${delta}px)`
+    void workspace.offsetWidth
+    workspace.style.transition = 'transform 260ms cubic-bezier(0.4, 0, 0.2, 1)'
+    workspace.style.transform = 'translateX(0)'
+    dockShiftTimer = window.setTimeout(clearDockShift, 320)
+  })
+}
+
+function openStatsSheet() {
+  if (!showConnectionStats.value) return
+  setRightDock(rightDockPanel.value === 'stats' ? null : 'stats')
+}
+
+function toggleShortcutsPanel() {
+  setRightDock(rightDockPanel.value === 'shortcuts' ? null : 'shortcuts')
+}
+
+function closeRightDock() {
+  setRightDock(null)
+}
+
 watch(showConnectionStats, (canShow) => {
-  if (!canShow) {
-    statsSheetOpen.value = false
+  if (!canShow && rightDockPanel.value === 'stats') {
+    setRightDock(null)
   }
 })
 
@@ -1170,7 +1290,7 @@ function cancelWebRTCRecovery() {
   webrtcRecoveryAttempts = 0
 }
 
-async function handleTransportChange(value: 'auto' | 'h264' | 'webrtc') {
+async function handleTransportChange(value: 'h264' | 'webrtc' | 'host') {
   directTransport.value = value
   try {
     localStorage.setItem('videoTransport', value)
@@ -3435,6 +3555,7 @@ onUnmounted(() => {
         :fullscreen="isFullscreen"
         :stats-open="statsSheetOpen"
         :terminal-open="showTerminalDialog"
+        :shortcuts-open="shortcutsPanelOpen"
         :shortcuts-ready="isConsoleActive && hidStatus === 'connected' && hidWs.connected.value && !hidWs.networkError.value && !hidWs.hidUnavailable.value"
         :shortcut-input-busy="pressedKeys.length > 0 || activeModifierMask !== 0 || keyboardLockPending"
         :shortcut-busy="shortcutBusy"
@@ -3443,6 +3564,7 @@ onUnmounted(() => {
         @toggle-fullscreen="toggleFullscreen"
         @update:scale-mode="setVideoScaleMode"
         @toggle-stats="openStatsSheet"
+        @toggle-shortcuts="toggleShortcutsPanel"
         @toggle-virtual-keyboard="handleToggleVirtualKeyboard"
         @toggle-mouse-mode="handleToggleMouseMode"
         @update:video-mode="handleVideoModeChange"
@@ -3461,16 +3583,17 @@ onUnmounted(() => {
       :class="consoleLayout === 'sidebar' && 'pl-14 sm:pl-16'"
     >
       <div class="absolute inset-0 dot-grid-bg" />
-      <div class="relative flex h-full w-full min-w-0 items-stretch gap-3">
+      <div ref="consoleRowRef" class="relative flex h-full w-full min-w-0 items-stretch gap-3">
         <div
           class="flex min-w-0 flex-1 items-center justify-center transition-all duration-300"
         >
         <div
           ref="videoWorkspaceRef"
-          class="video-workspace relative h-full w-full min-h-[120px] overflow-auto fullscreen:bg-black"
+          class="video-workspace relative h-full w-full min-h-[120px] fullscreen:bg-black"
+          :class="videoScaleMode === 'actual' ? 'overflow-auto' : 'overflow-hidden'"
         >
           <div
-            class="relative grid place-items-center"
+            class="relative grid items-center justify-items-center"
             :class="videoStageClass"
           >
             <div
@@ -3650,6 +3773,50 @@ onUnmounted(() => {
         </div>
         </div>
 
+        <Transition name="right-dock" :duration="260">
+          <div
+            v-if="rightDockPanel"
+            class="console-right-dock-host"
+            :style="{ width: rightDockWidth }"
+          >
+            <div
+              class="console-right-dock__resize"
+              title="拖拽调整宽度，双击恢复自动"
+              @pointerdown.prevent="startDockResize"
+              @dblclick="resetDockWidth"
+            ></div>
+            <aside
+              class="console-right-dock"
+              :style="{ width: rightDockWidth, minWidth: rightDockWidth }"
+            >
+              <Button
+                class="console-right-dock__close md:hidden"
+                variant="secondary"
+                size="icon-sm"
+                :aria-label="t('common.close')"
+                @click="closeRightDock"
+              >
+                <X class="size-4" />
+              </Button>
+              <StatsSheet
+                v-if="rightDockPanel === 'stats' && showConnectionStats"
+                :open="true"
+                :webrtc-stats="webrtc.stats.value"
+                @update:open="closeRightDock"
+              />
+              <KeyboardShortcutsPanel
+                v-else-if="rightDockPanel === 'shortcuts'"
+                :ready="isConsoleActive && hidStatus === 'connected' && hidWs.connected.value && !hidWs.networkError.value && !hidWs.hidUnavailable.value"
+                :input-busy="pressedKeys.length > 0 || activeModifierMask !== 0 || keyboardLockPending"
+                :busy="shortcutBusy"
+                @close="closeRightDock"
+                @execute="executeShortcut"
+                @cancel="cancelShortcut"
+              />
+            </aside>
+          </div>
+        </Transition>
+
       </div>
     </div>
     <Teleport :to="virtualKeyboardAttached ? '#keyboard-anchor' : 'body'" :disabled="virtualKeyboardAttached">
@@ -3684,11 +3851,6 @@ onUnmounted(() => {
       :mouse-position="mousePosition"
       :debug-mode="false"
       @toggle-lock="toggleKeyboardLock"
-    />
-    <StatsSheet
-      v-if="showConnectionStats"
-      v-model:open="statsSheetOpen"
-      :webrtc-stats="webrtc.stats.value"
     />
     <TerminalDialog v-if="showTerminal" v-model:open="showTerminalDialog" />
     <Dialog v-model:open="changePasswordDialogOpen">
@@ -3820,5 +3982,88 @@ onUnmounted(() => {
 .video-workspace:fullscreen {
   width: 100vw;
   height: 100vh;
+}
+
+/* 右侧栏打开时，画布左边和工具栏图标起点对齐 */
+.console-video-gutter {
+  padding-left: 1rem;
+}
+@media (min-width: 640px) {
+  .console-video-gutter {
+    padding-left: 1.5rem;
+  }
+}
+
+/* 右侧停靠栏：参与布局，把视频区域整体往左推 */
+.console-right-dock-host {
+  position: relative;
+  flex: 0 0 auto;
+  align-self: stretch;
+  min-width: 0;
+  overflow: hidden;
+}
+.console-right-dock {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--background);
+}
+.console-right-dock__resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 20;
+  width: 6px;
+  cursor: col-resize;
+}
+.console-right-dock__resize:hover {
+  background: color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.console-right-dock__close {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  z-index: 10;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+}
+/* 宽度一次性到位，避免视频每帧重新等比缩放；
+   只给面板内容做滑入/滑出。 */
+.console-right-dock-host.right-dock-leave-active {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+}
+.right-dock-enter-active .console-right-dock,
+.right-dock-leave-active .console-right-dock {
+  transition: transform 240ms cubic-bezier(0.4, 0, 0.2, 1), opacity 180ms ease;
+}
+.right-dock-enter-from .console-right-dock,
+.right-dock-leave-to .console-right-dock {
+  transform: translateX(100%);
+  opacity: 0;
+}
+@media (max-width: 767.98px) {
+  .console-right-dock__resize {
+    display: none;
+  }
+  .console-right-dock-host {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 45;
+    width: 92vw !important;
+    box-shadow: -12px 0 32px rgba(15, 23, 42, 0.28);
+  }
+  .console-right-dock {
+    width: 92vw !important;
+    min-width: 92vw !important;
+  }
 }
 </style>

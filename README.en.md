@@ -4,10 +4,7 @@
 
   <p><a href="README.md">简体中文</a> · <a href="README.en.md">English</a></p>
 
-  [![GitHub Release](https://img.shields.io/github/v/release/mofeng-git/One-KVM)](https://github.com/mofeng-git/One-KVM/releases)
-  [![GitHub stars](https://img.shields.io/github/stars/mofeng-git/One-KVM?style=social)](https://github.com/mofeng-git/One-KVM/stargazers)
-  [![GitHub forks](https://img.shields.io/github/forks/mofeng-git/One-KVM?style=social)](https://github.com/mofeng-git/One-KVM/network/members)
-  [![GitHub issues](https://img.shields.io/github/issues/mofeng-git/One-KVM)](https://github.com/mofeng-git/One-KVM/issues)
+  <a href="https://github.com/arounyf/One-KVM">Repository</a> · <a href="https://docs.runyf.cn/kvm/">Documentation</a>
 </div>
 
 ---
@@ -22,9 +19,9 @@ Goals: an open, lightweight, easy-to-use IP-KVM stack.
 - **Lightweight**: shipped as a binary with minimal moving parts for deployment.
 - **Easy to use**: no hand-edited config files required; settings are done in the web UI.
 
-For more information, see the [One-KVM Rust documentation](https://docs.one-kvm.cn/).
+For more information, see the [One-KVM Rust documentation](https://docs.runyf.cn/kvm/).
 
-> **One-KVM (Python)** is no longer maintained. If you still need it, see <https://github.com/mofeng-git/One-KVM/tree/python>.
+> **One-KVM (Python)** is no longer maintained.
 
 <div align="center">
 
@@ -54,7 +51,7 @@ Feature availability depends on the platform, hardware, and drivers.
 
 ## Installation
 
-Release artifacts are on [GitHub Releases](https://github.com/mofeng-git/One-KVM/releases). Below are brief steps for common installation methods. For full details on **system requirements, hardware preparation, Docker environment variables, and USB OTG**, see the [One-KVM Rust documentation](https://docs.one-kvm.cn/).
+Release artifacts are on [Releases](https://github.com/arounyf/One-KVM/releases). Below are brief steps for common installation methods. For full details on **system requirements, hardware preparation, Docker environment variables, and USB OTG**, see the [One-KVM Rust documentation](https://docs.runyf.cn/kvm/).
 
 ### Debian / Ubuntu (.deb)
 
@@ -98,7 +95,7 @@ Open `http://<device-ip>:8080` in a browser (**8420** after fnOS install). The f
 
 If something breaks:
 
-1. Open [GitHub Issues](https://github.com/mofeng-git/One-KVM/issues) or report in the project QQ group.  
+1. Open [Issues](https://github.com/arounyf/One-KVM/issues) or report in the project QQ group.  
 2. Include **useful** error messages and steps to reproduce.  
 3. Mention software version, hardware, and OS details.
 
@@ -342,8 +339,6 @@ This project is supported by the following sponsors:
 **Cloud**
 
 - **[林枫云](https://www.dkdun.cn)** — project server sponsorship
-
-  <img height="128" alt="林枫云" src="https://docs.one-kvm.cn/img/36076FEFF0898A80EBD5756D28F4076C.png" />
 
   林枫云 offers premium network routes, high-frequency game servers, and high-bandwidth servers in China and abroad.
 

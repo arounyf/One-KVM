@@ -9,6 +9,11 @@ export type AudioMode = 'ws' | 'webrtc'
 // 直连 WebTransport 自带音频通道时置 true，阻止再开 /api/ws/audio
 let transportAudioActive = false
 export function setTransportAudioActive(active: boolean) {
+  if (active && !transportAudioActive) {
+    // WT 已经带音频：断开可能已经连上的 /api/ws/audio，
+    // 否则两路 Opus 会同时解码、抢占同一个 nextPlayTime 调度。
+    getAudioPlayer().disconnect()
+  }
   transportAudioActive = active
 }
 

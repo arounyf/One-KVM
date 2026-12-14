@@ -498,6 +498,8 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
         .unwrap_or(4000)
         .max(300);
     let paced_kbps = Arc::new(AtomicU32::new(initial_kbps));
+    let mut last_max_kbps = initial_kbps;
+    let mut bitrate_tick = tokio::time::interval(Duration::from_secs(1));
     let pacing_active = Arc::new(AtomicBool::new(false));
     let last_nack_ms = Arc::new(AtomicU64::new(0));
     let (pace_tx, pace_rx) = mpsc::unbounded_channel::<PaceItem>();
@@ -520,6 +522,29 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
 
     loop {
         tokio::select! {
+            _ = bitrate_tick.tick() => {
+                if let Some(max_kbps) = state.stream_manager.video_bitrate_kbps().await {
+                    if max_kbps != last_max_kbps {
+                        last_max_kbps = max_kbps;
+                        let json = serde_json::json!({ "t": "maxbitrate", "kbps": max_kbps })
+                            .to_string();
+                        let mut buffer = vec![MSG_CONTROL];
+                        buffer.extend_from_slice(json.as_bytes());
+                        let _ = connection.send_datagram(buffer);
+                        paced_kbps.store(max_kbps.max(300), Ordering::Relaxed);
+                        if let Err(error) = state
+                            .stream_manager
+                            .set_video_bitrate_kbps(max_kbps)
+                            .await
+                        {
+                            debug!(
+                                "webtransport: apply preset max bitrate {max_kbps} failed: {error}"
+                            );
+                        }
+                        info!("webtransport: preset max bitrate -> {max_kbps} kbps");
+                    }
+                }
+            }
             datagram = connection.receive_datagram() => {
                 match datagram {
                     Ok(datagram) => {

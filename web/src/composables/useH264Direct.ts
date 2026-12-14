@@ -92,6 +92,16 @@ function codecStringFromSps(data: Uint8Array): string | null {
   return null
 }
 
+// 默认不用 WebTransport 音频：datagram 丢包后没有 PLC，实测会卡顿。
+// 需要对比时 localStorage.h264WtAudio=1。
+const WT_AUDIO_ENABLED = (() => {
+  try {
+    return localStorage.getItem('h264WtAudio') === '1'
+  } catch {
+    return false
+  }
+})()
+
 export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
   const state = ref<H264DirectState>('idle')
   const stats = ref<H264DirectStats>({
@@ -137,6 +147,11 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
   let lastAudioSeq = -1
   let lastDecodedPts = -1
   let lastDecodedSeq = -1
+  let lastFrameSeq = -1
+  let lastDecodedFrameSeq = -1
+  const pendingFrames: Array<{ seq: number; pts: number; data: Uint8Array }> = []
+  let replayingFrames = false
+  let lastReplayAt = 0
   let waitKeyframeDrops = 0
 
   // 自适应码率（ABR）
@@ -296,7 +311,11 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     // 同一帧可能同时从可靠流和 datagram 到达：按 PTS 去重；
     // 但解码链已断（needKeyframe）时允许迟到的关键帧
     if (!key && pts <= lastDecodedPts) return
-    if (key && pts <= lastDecodedPts && !needKeyframe) return
+    // 关键帧必须接受：QUIC 可靠流通常晚于若干 datagram P 帧到达。
+    // 不要 reset()：部分硬件解码器 reset 后会停止出帧。
+    // H.264 IDR 本身就能重置参考链，直接喂给现有解码器即可。
+    // P 帧 PTS 跳变超过约 1.5 帧（28ms）视为整帧丢失：
+    // 不继续喂坏参考链，直接要关键帧。
     if (!decoder) {
       if (!key) return
       ensureDecoder(data)
@@ -306,12 +325,26 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
         waitKeyframeDrops += 1
         return
       }
+      // 硬件解码器断链后可能一直出绿帧，必须换一个新实例
+      try {
+        decoder?.close()
+      } catch {
+        /* ignore */
+      }
+      decoder = null
+      decoderCodec = ''
       ensureDecoder(data)
       needKeyframe = false
     }
 
     const dec = decoder!
-    if (dec.decodeQueueSize > 3 && !key) {
+    // 补解缓冲帧时队列会短暂变大，不能触发限流，否则会卡到下个关键帧
+    if (
+      !replayingFrames &&
+      performance.now() - lastReplayAt > 1000 &&
+      dec.decodeQueueSize > 3 &&
+      !key
+    ) {
       dropped += 1
       stats.value.dropped = dropped
       needKeyframe = true
@@ -334,6 +367,73 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
       needKeyframe = true
       requestKeyframe()
     }
+  }
+
+  function bufferWtFrame(seq: number, pts: number, data: Uint8Array) {
+    pendingFrames.push({ seq, pts, data })
+    while (pendingFrames.length > 300) {
+      pendingFrames.shift()
+      needKeyframe = true
+    }
+    if (!needKeyframe) {
+      needKeyframe = true
+      requestKeyframe()
+    }
+  }
+
+  function drainPendingFrames() {
+    pendingFrames.sort((a, b) => a.seq - b.seq)
+    replayingFrames = true
+    lastReplayAt = performance.now()
+    try {
+      while (pendingFrames.length) {
+        const f = pendingFrames[0]!
+        if (f.seq <= lastDecodedFrameSeq) {
+          pendingFrames.shift()
+          continue
+        }
+        if (f.seq !== lastDecodedFrameSeq + 1) break
+        pendingFrames.shift()
+        handleFrame(false, f.pts, f.data)
+        lastDecodedFrameSeq = f.seq
+      }
+    } finally {
+      replayingFrames = false
+    }
+    if (pendingFrames.length && pendingFrames[0]!.seq !== lastDecodedFrameSeq + 1) {
+      // 缓冲里仍有缺口：继续等关键帧，不能从这里接着解
+      needKeyframe = true
+      requestKeyframe()
+    }
+  }
+
+  function queueWtFrame(seq: number, pts: number, data: Uint8Array) {
+    if (lastDecodedFrameSeq < 0) {
+      bufferWtFrame(seq, pts, data)
+      return
+    }
+    if (seq <= lastDecodedFrameSeq) return
+    if (seq !== lastDecodedFrameSeq + 1) {
+      bufferWtFrame(seq, pts, data)
+      return
+    }
+    handleFrame(false, pts, data)
+    lastDecodedFrameSeq = seq
+    drainPendingFrames()
+  }
+
+  function queueWtKeyframe(seq: number, pts: number, data: Uint8Array) {
+    // 参考链正常时，迟到的旧关键帧直接忽略，避免把解码位置倒回去。
+    // 断链时旧关键帧也修不了，只能等一个 seq 更新的关键帧。
+    if (decoder && seq <= lastDecodedFrameSeq) return
+    // 只保留关键帧之后的帧；关键帧之前的已被它覆盖
+    for (let i = pendingFrames.length - 1; i >= 0; i--) {
+      if (pendingFrames[i]!.seq <= seq) pendingFrames.splice(i, 1)
+    }
+    handleFrame(true, pts, data)
+    lastDecodedFrameSeq = seq
+    needKeyframe = false
+    drainPendingFrames()
   }
 
   function handleWsBinary(buffer: ArrayBuffer) {
@@ -422,10 +522,12 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
     }
     if (data[0] !== MSG_KEYFRAME) return
     const dv = new DataView(data.buffer, data.byteOffset, data.byteLength)
+    const seq = dv.getUint32(1)
     const pts = Number(dv.getBigInt64(5))
     const length = dv.getUint32(13)
     if (length === 0 || KEYFRAME_HEADER + length > data.byteLength) return
-    handleFrame(true, pts, data.subarray(KEYFRAME_HEADER, KEYFRAME_HEADER + length))
+    if (seq > lastFrameSeq) lastFrameSeq = seq
+    queueWtKeyframe(seq, pts, data.subarray(KEYFRAME_HEADER, KEYFRAME_HEADER + length))
   }
 
   async function readKeyframeStreams() {
@@ -534,6 +636,7 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
 
         const type = value[0]
         if (type === MSG_AUDIO) {
+          if (!WT_AUDIO_ENABLED) continue
           if (value.byteLength <= WT_AUDIO_HEADER) continue
           const audioView = new DataView(value.buffer, value.byteOffset, value.byteLength)
           const seq = audioView.getUint32(1)
@@ -593,7 +696,9 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
             const message = JSON.parse(new TextDecoder().decode(value.subarray(1)))
             if (message?.t === 'maxbitrate' && Number(message.kbps) > 0) {
               maxBitrateKbps = Number(message.kbps)
-              if (targetBitrateKbps === 0) targetBitrateKbps = maxBitrateKbps
+              if (targetBitrateKbps === 0 || targetBitrateKbps > maxBitrateKbps) {
+                targetBitrateKbps = maxBitrateKbps
+              }
             }
           } catch {
             /* ignore */
@@ -645,7 +750,8 @@ export function useH264Direct(canvasRef: Ref<HTMLCanvasElement | null>) {
           }
           wtReassembly.delete(seq)
           lastDecodedSeq = seq
-          handleFrame(entry.key, entry.pts, data)
+          if (seq > lastFrameSeq) lastFrameSeq = seq
+          queueWtFrame(seq, entry.pts, data)
         }
         if (wtReassembly.size > 64) {
           const oldest = wtReassembly.keys().next().value

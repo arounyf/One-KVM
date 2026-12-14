@@ -46,29 +46,21 @@ export interface WebRTCStats {
 
 let cachedIceServers: RTCIceServer[] | null = null
 
-function isPrivateOrOverlayHost(): boolean {
-  const host = typeof window !== 'undefined' ? window.location.hostname : ''
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '::1' ||
-    host === '[::1]' ||
-    /^192\.168\./.test(host) ||
-    /^10\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    host.endsWith('.local') ||
-    host.includes(':')
-  )
+function isHostOnlyTransport(): boolean {
+  try {
+    return localStorage.getItem('videoTransport') === 'host'
+  } catch {
+    return false
+  }
 }
 
+
+
 async function fetchIceServers(): Promise<RTCIceServer[]> {
-  // 定制版:私有/VPN 地址直接用 host 候选,不请求 STUN/TURN,
-  // 避免用户网络已经打通还走中继。
-  if (isPrivateOrOverlayHost()) {
+  // host-only：只用 host 候选，不请求 STUN/TURN
+  if (isHostOnlyTransport()) {
     allowMdnsHostCandidates = false
-    console.log('[WebRTC] private/overlay host -> host candidates only')
+    console.log('[WebRTC] host-only mode: no STUN/TURN')
     return []
   }
 
@@ -472,7 +464,7 @@ async function connect(): Promise<boolean> {
       setConnectStage('waiting_server_answer')
 
       // Do not pass client_id here: each connect creates a fresh session.
-      const hostOnly = isPrivateOrOverlayHost()
+      const hostOnly = isHostOnlyTransport()
       const response = await webrtcApi.offer(offer.sdp!, hostOnly, abortController.signal)
       if (abortController.signal.aborted) return false
       sessionId = response.session_id

@@ -267,8 +267,17 @@ impl ExtensionManager {
                 let c = &config.ttyd;
 
                 let mut args = Self::build_ttyd_listen_args().await?;
-
-                args.push(c.shell.clone());
+                let command = match Self::ttyd_command_override()? {
+                    Some(command) => command,
+                    None => vec![c.shell.clone()],
+                };
+                if command.is_empty() || !Self::command_available(&command[0]) {
+                    let name = command.first().cloned().unwrap_or_default();
+                    let err = format!("ttyd command not found: {name}");
+                    tracing::error!("{err}");
+                    return Err(err);
+                }
+                args.extend(command);
                 args
             }
 
@@ -463,6 +472,51 @@ impl ExtensionManager {
 
     fn path_to_arg(path: &Path) -> String {
         path.to_string_lossy().to_string()
+    }
+
+    /// 系统层覆盖：drop-in 设置 ONE_KVM_TTYD_COMMAND_FILE 指向 JSON 字符串数组。
+    /// 不写数据库，官方 one-kvm 切回来时不会因为多余字段报错。
+    fn ttyd_command_override() -> Result<Option<Vec<String>>, String> {
+        let Some(path) = std::env::var_os("ONE_KVM_TTYD_COMMAND_FILE") else {
+            return Ok(None);
+        };
+        let data = std::fs::read_to_string(&path).map_err(|e| {
+            let msg = format!(
+                "failed to read ttyd command file {}: {e}",
+                path.to_string_lossy()
+            );
+            tracing::error!("{msg}");
+            msg
+        })?;
+        let command: Vec<String> = serde_json::from_str(&data).map_err(|e| {
+            let msg = format!(
+                "failed to parse ttyd command file {}: {e}",
+                path.to_string_lossy()
+            );
+            tracing::error!("{msg}");
+            msg
+        })?;
+        if command.is_empty() {
+            let msg = format!(
+                "ttyd command file {} is empty",
+                path.to_string_lossy()
+            );
+            tracing::error!("{msg}");
+            return Err(msg);
+        }
+        Ok(Some(command))
+    }
+
+    fn command_available(command: &str) -> bool {
+        if command.contains('/') {
+            return Path::new(command).exists();
+        }
+        std::env::var_os("PATH")
+            .map(|paths| {
+                std::env::split_paths(&paths)
+                    .any(|dir| dir.join(command).exists())
+            })
+            .unwrap_or(false)
     }
 
     #[cfg(unix)]

@@ -129,6 +129,17 @@ async fn main() -> anyhow::Result<()> {
         .build()
         .await?;
     let config = runtime.config();
+    one_kvm::video::loopout::set_enabled(config.video.loop_out_enabled);
+    if !config.video.edid.is_empty() {
+        let edid = config.video.edid.clone();
+        tokio::spawn(async move {
+            // 等采集管线先起来，再切 EDID（切换会拉低 HPD 约 2 秒）
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if let Err(error) = one_kvm::video::edid::apply(&edid) {
+                tracing::warn!("edid: failed to apply saved EDID: {}", error);
+            }
+        });
+    }
     let state = runtime.state().clone();
 
     let bind_ips = resolve_bind_addresses(&config.web)?;

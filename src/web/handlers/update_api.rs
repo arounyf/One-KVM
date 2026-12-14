@@ -31,3 +31,9 @@ pub async fn update_status(
 ) -> Result<Json<UpdateStatusResponse>> {
     Ok(Json(state.update.status().await))
 }
+
+pub async fn update_base(
+    State(state): State<Arc<AppState>>,
+) -> Json<crate::update::BaseStatusResponse> {
+    Json(state.update.base_status().await)
+}

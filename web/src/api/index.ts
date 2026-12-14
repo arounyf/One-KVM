@@ -213,6 +213,8 @@ export interface UpdateOverviewResponse {
   success: boolean
   current_version: string
   channel: UpdateChannel
+  stable_version: string
+  beta_version: string
   latest_version: string
   upgrade_available: boolean
   target_version?: string
@@ -233,6 +235,14 @@ export interface UpdateStatusResponse {
   last_error?: string
 }
 
+export interface BaseInfo {
+  success: boolean
+  model: string
+  device_model: string
+  kernel: string
+  built_at: string
+}
+
 export const updateApi = {
   overview: (channel: UpdateChannel = 'stable') =>
     request<UpdateOverviewResponse>(
@@ -249,6 +259,9 @@ export const updateApi = {
 
   status: () =>
     request<UpdateStatusResponse>('/update/status'),
+
+  base: () => request<BaseInfo>('/update/base'),
+
 }
 
 export interface VideoCodecInfo {

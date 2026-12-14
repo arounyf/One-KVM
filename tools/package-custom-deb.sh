@@ -12,6 +12,8 @@ cd "$ROOT"
 
 CARGO_VERSION=$(grep -m1 '^version =' Cargo.toml | cut -d'"' -f2)
 VERSION="${1:-${CARGO_VERSION}+custom$(date +%m%d%H%M)}"
+# dpkg 里 beta 必须排在 stable 前面：0.2.15-beta -> 0.2.15~beta
+VERSION=$(printf "%s" "$VERSION" | sed "s/-beta/~beta/")
 
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
 COMMIT=$(git rev-parse --short HEAD)

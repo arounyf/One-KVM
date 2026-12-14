@@ -176,12 +176,11 @@ fn run(
                     config.bitrate_kbps()
                 }
                 PipelineCmd::SetBitrateRaw { kbps } => kbps.max(256),
-            };
+                            };
             if let Some(capture) = active.as_mut() {
                 match capture.encoder.as_mut().expect("active encoder") {
                     CaptureEncoder::Dma(encoder) => {
-                        if let Err(error) = encoder.reconfigure(bitrate_kbps, config.gop_size().max(1))
-                        {
+                        if let Err(error) = encoder.reconfigure(bitrate_kbps, config.gop_size().max(1)) {
                             warn!(
                                 "RKMPP DMA reconfigure failed, using copy encoder: {}",
                                 error

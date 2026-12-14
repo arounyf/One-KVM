@@ -75,6 +75,7 @@ pub struct CaptureStream {
     stride: u32,
     timeout: Duration,
     mappings: Vec<Vec<PlaneMapping>>,
+    loopout: Option<crate::video::loopout::LoopOut>,
     subdev_fd: Option<File>,
     bridge_kind: Option<CsiBridgeKind>,
     native_hdmirx_state: Option<NativeHdmirxState>,
@@ -354,6 +355,31 @@ impl CaptureStream {
             .minimum_bytes()
         });
 
+        // 环出：NV12 直接送；BGR24/RGB24 在 DRM 侧声明 RGB888
+        // （AIoT-3588A 实测：hdmirx 报 BGR3 但内存是 R,G,B，声明 RGB888 颜色才对）
+        let loopout_fourcc = match actual_format {
+            PixelFormat::Nv12 => Some(0x3231_564e_u32), // DRM_FORMAT_NV12
+            PixelFormat::Bgr24 | PixelFormat::Rgb24 => Some(0x3432_4752_u32), // DRM_FORMAT_RGB888
+            _ => None,
+        };
+        let loopout = if crate::video::loopout::enabled() {
+            loopout_fourcc.and_then(|fourcc| {
+                crate::video::loopout::LoopOut::start(
+                    actual_resolution.width,
+                    actual_resolution.height,
+                    stride,
+                    mappings
+                        .first()
+                        .and_then(|planes| planes.first())
+                        .map(|m| m.len() as u32)
+                        .unwrap_or(0),
+                    fourcc,
+                )
+            })
+        } else {
+            None
+        };
+
         let mut stream = Self {
             fd,
             queue,
@@ -371,6 +397,7 @@ impl CaptureStream {
             dma_layout_bytes,
             #[cfg(feature = "rkmpp")]
             dmabuf_cache: None,
+            loopout,
         };
 
         stream.queue_all_buffers()?;
@@ -688,6 +715,12 @@ impl CaptureStream {
             }
             let mapping = &self.mappings[index][plane_idx];
             append_capture_plane(dst, mapping, data_offset, bytes_used);
+        }
+
+        if let Some(loopout) = &self.loopout {
+            if total > 0 {
+                loopout.submit(dst);
+            }
         }
 
         self.queue_buffer(index as u32)

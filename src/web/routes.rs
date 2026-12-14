@@ -236,6 +236,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/update/overview", get(handlers::update_overview))
         .route("/update/upgrade", post(handlers::update_upgrade))
         .route("/update/status", get(handlers::update_status))
+        .route("/update/base", get(handlers::update_base))
         // ATX (Power Control) endpoints
         .route("/atx/status", get(handlers::atx_status))
         .route("/atx/power", post(handlers::atx_power))
@@ -282,6 +283,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/terminal", get(handlers::terminal::terminal_index))
         .route("/terminal/", get(handlers::terminal::terminal_index))
         .route("/terminal/ws", get(handlers::terminal::terminal_ws))
+        .route("/terminal/reset", post(handlers::terminal::terminal_reset))
         .route("/terminal/{*path}", get(handlers::terminal::terminal_proxy));
 
     let user_routes = user_routes.route(

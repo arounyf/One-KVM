@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import { Copy, ExternalLink } from 'lucide-vue-next'
 import { useSystemStore } from '@/stores/system'
+import { updateApi, type BaseInfo } from '@/api'
 import { useClipboard } from '@/composables/useClipboard'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import CardTitle from './SettingsCardTitle.vue'
@@ -14,11 +15,24 @@ const { t } = useI18n()
 const system = useSystemStore()
 const clipboard = useClipboard()
 const failed = ref(false)
+const baseInfo = ref<BaseInfo | null>(null)
+const stableVersion = ref('')
 let timer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 async function refresh(own = generation) {
   try {
     await system.fetchSystemInfo()
+    try {
+      baseInfo.value = await updateApi.base()
+    } catch {
+      baseInfo.value = null
+    }
+    try {
+      const overview = await updateApi.overview('stable')
+      stableVersion.value = overview.stable_version
+    } catch {
+      stableVersion.value = ''
+    }
     if (own === generation) failed.value = false
   } catch {
     if (own === generation) failed.value = true
@@ -87,17 +101,29 @@ const metrics = computed(() => {
   }
   return result
 })
+const isBeta = computed(() => {
+  const version = system.version
+  return !!version && !!stableVersion.value && version !== stableVersion.value
+})
+
 const fields = computed(() => [
-  [t('settingsUi.softwareVersion'), system.version ? `One-KVM v${system.version}` : '—'],
   [t('settingsUi.operatingSystem'), host.value?.operating_system || '—'],
   [t('settingsUi.processor'), system.deviceInfo?.cpu_model || '—'],
   [t('settingsUi.architecture'), host.value?.architecture || '—'],
-  [t('settingsUi.kernel'), host.value?.kernel || '—'],
+  [
+    t('settingsUi.deviceModel'),
+    baseInfo.value?.device_model || baseInfo.value?.model || '—',
+  ],
   [t('settingsUi.hostname'), system.deviceInfo?.hostname || '—'],
+  [t('settingsUi.kernel'), baseInfo.value?.kernel || host.value?.kernel || '—'],
+  [t('settingsUi.buildDate'), (baseInfo.value?.built_at || '').slice(0, 10) || '—'],
 ])
 async function copyInfo() {
+  const versionLine = `${t('settingsUi.softwareVersion')}: One-KVM v${
+    system.version || '—'
+  }${isBeta.value ? ' (beta)' : ''}`
   const copied = await clipboard.copy(
-    fields.value.map(([key, value]) => `${key}: ${value}`).join('\n'),
+    [versionLine, ...fields.value.map(([key, value]) => `${key}: ${value}`)].join('\n'),
   )
   copied ? toast.success(t('settingsUi.copied')) : toast.error(t('settingsUi.copyFailed'))
 }
@@ -156,18 +182,36 @@ async function copyInfo() {
     >
     <CardContent>
       <dl class="system-info-grid">
+        <div>
+          <dt>{{ t('settingsUi.softwareVersion') }}</dt>
+          <dd>
+            {{ system.version ? `One-KVM v${system.version}` : '—' }}
+            <span
+              v-if="isBeta"
+              class="ml-2 inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700 dark:bg-amber-900/60 dark:text-amber-200"
+              >beta</span
+            >
+            <span
+              class="ml-2 inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-600 dark:bg-slate-800/60 dark:text-slate-300"
+              :title="t('settingsUi.forkBuildHint')"
+              >{{ t('settingsUi.forkBuild') }}</span
+            >
+          </dd>
+        </div>
         <div v-for="[key, value] in fields" :key="key">
           <dt>{{ key }}</dt>
           <dd>{{ value }}</dd>
         </div>
       </dl>
       <div class="project-links">
-        <a href="https://github.com/mofeng-git/One-KVM" target="_blank" rel="noopener noreferrer"
+        <a href="https://github.com/arounyf/One-KVM/" target="_blank" rel="noopener noreferrer"
           >{{ t('settingsUi.project') }}<ExternalLink /></a
-        ><a href="https://docs.one-kvm.cn/" target="_blank" rel="noopener noreferrer"
+        ><a href="https://docs.runyf.cn/kvm/" target="_blank" rel="noopener noreferrer"
           >{{ t('settingsUi.docs') }}<ExternalLink /></a
+        ><a href="https://docs.runyf.cn/kvm/download/" target="_blank" rel="noopener noreferrer"
+          >{{ t('settingsUi.firmwareDownload') }}<ExternalLink /></a
         ><a
-          href="https://github.com/mofeng-git/One-KVM/issues"
+          href="https://github.com/arounyf/One-KVM/issues"
           target="_blank"
           rel="noopener noreferrer"
           >{{ t('settingsUi.feedback') }}<ExternalLink

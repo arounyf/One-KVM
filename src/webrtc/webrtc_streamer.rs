@@ -49,6 +49,7 @@ pub struct WebRtcStreamerConfig {
     pub resolution: Resolution,
     pub input_format: PixelFormat,
     pub bitrate_preset: BitratePreset,
+    pub bitrate_profiles: crate::config::BitrateProfiles,
     pub fps: u32,
     pub audio_enabled: bool,
     pub encoder_backend: Option<EncoderBackend>,
@@ -62,6 +63,7 @@ impl Default for WebRtcStreamerConfig {
             resolution: Resolution::HD720,
             input_format: PixelFormat::Mjpeg,
             bitrate_preset: BitratePreset::Balanced,
+            bitrate_profiles: crate::config::BitrateProfiles::default(),
             fps: 30,
             audio_enabled: false,
             encoder_backend: None,
@@ -215,6 +217,10 @@ impl WebRtcStreamer {
     }
 
     fn should_stop_pipeline(session_count: usize, subscriber_count: usize) -> bool {
+        if crate::video::loopout::enabled() {
+            // 环出需要持续采集，即使没有远程观众
+            return false;
+        }
         session_count == 0 && subscriber_count == 0
     }
 
@@ -508,7 +514,7 @@ impl WebRtcStreamer {
                 resolution: config.resolution,
                 input_format: config.input_format,
                 output_codec: Self::codec_type_to_encoder_type(codec),
-                bitrate_preset: config.bitrate_preset,
+                bitrate_preset: config.bitrate_profiles.resolve(config.bitrate_preset),
                 fps: config.fps,
                 encoder_backend: config.encoder_backend,
             }
@@ -1051,14 +1057,16 @@ impl WebRtcStreamer {
         let config = self.config.read().await;
         let mut webrtc_config = config.webrtc.clone();
         if !use_turn {
+            // host-only：服务端同样不收集 STUN/TURN 候选
             webrtc_config.turn_servers.clear();
+            webrtc_config.stun_servers.clear();
         }
         let session_config = UniversalSessionConfig {
             webrtc: webrtc_config,
             codec: Self::codec_type_to_encoder_type(codec),
             resolution: config.resolution,
             input_format: config.input_format,
-            bitrate_preset: config.bitrate_preset,
+            bitrate_preset: config.bitrate_profiles.resolve(config.bitrate_preset),
             fps: config.fps,
             audio_enabled: *self.audio_enabled.read().await,
             video_sdp_fmtp_line: None,
@@ -1299,20 +1307,25 @@ impl WebRtcStreamer {
         }
     }
 
+    /// 更新三档码率配置（设置页保存后调用）。
+    pub async fn update_bitrate_profiles(
+        &self,
+        profiles: crate::config::BitrateProfiles,
+    ) {
+        self.config.write().await.bitrate_profiles = profiles;
+    }
+
     /// Set bitrate using preset
     ///
     /// Note: Hardware encoders (VAAPI, NVENC, etc.) don't support dynamic bitrate changes.
     /// This method restarts the pipeline to apply the new bitrate only if the preset actually changed.
     pub async fn set_bitrate_preset(&self, preset: BitratePreset) -> Result<()> {
-        // Check if preset actually changed
-        let current_preset = self.config.read().await.bitrate_preset;
-        if current_preset == preset {
-            trace!("Bitrate preset unchanged: {}", preset);
-            return Ok(());
-        }
-
         // Update config
-        self.config.write().await.bitrate_preset = preset;
+        let resolved = {
+            let mut config = self.config.write().await;
+            config.bitrate_preset = preset;
+            config.bitrate_profiles.resolve(preset)
+        };
 
         // Check if pipeline exists and is running
         let pipeline_running = {
@@ -1324,23 +1337,15 @@ impl WebRtcStreamer {
         };
 
         if pipeline_running {
-            info!("Restarting video pipeline to apply new bitrate: {}", preset);
-
-            self.stop_video_pipeline_and_release().await?;
-
-            let has_source = self.capture_device.read().await.is_some();
-            if !has_source {
-                return Ok(());
-            }
-
-            let reconnected = self
-                .reconnect_sessions_to_current_pipeline("bitrate change")
-                .await?;
-            if reconnected > 0 {
-                info!(
-                    "Video pipeline restarted with {}, reconnected {} sessions",
-                    preset, reconnected
-                );
+            let pipeline = self.video_pipeline.read().await.clone();
+            if let Some(pipeline) = pipeline {
+                let kbps = resolved.bitrate_kbps();
+                if let Err(error) = pipeline.set_bitrate_preset(resolved).await {
+                    warn!("Live bitrate preset failed: {}", error);
+                } else {
+                    let _ = pipeline.request_keyframe().await;
+                    info!("Applied bitrate preset live: {} ({} kbps)", preset, kbps);
+                }
             }
         } else {
             debug!(

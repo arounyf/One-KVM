@@ -16,6 +16,15 @@ export const settingsUiZh = {
   help: '查看提示',
   back: '返回控制台',
   saveCapture: '保存采集设置',
+  loopOut: 'HDMI 环出',
+  loopOutHelp:
+    '把 HDMI IN 的画面直接输出到 HDMI OUT（本地显示），与远程 KVM 同时工作。',
+  edid: 'EDID',
+  edidDefault: '默认（DELL D2721H 1080p60）',
+  edidCustom: '自定义 EDID（hex）',
+  edidPlaceholder: '粘贴 256 字节 EDID 的 512 位 hex；留空表示使用默认',
+  edidHelp:
+    '保存采集设置后生效。切换 EDID 时 HDMI 会断开约 2 秒，被控机会把它当成换了一台显示器。',
   saveEncoder: '保存编码设置',
   saveConnection: '保存连接设置',
   load: '系统监控',
@@ -36,12 +45,19 @@ export const settingsUiZh = {
   architecture: '系统架构',
   kernel: '内核版本',
   hostname: '主机名',
+  buildDate: '构建日期',
+  deviceModel: '设备型号',
+  forkBuild: 'FORK',
+  forkBuildHint: '非官方分支构建，包含本地优化',
+
+
   copyInfo: '复制信息',
   copied: '信息已复制',
   copyFailed: '复制失败，请手动选择信息',
   unavailable: '暂不可用',
   project: '项目主页',
   docs: '使用文档',
+  firmwareDownload: '固件下载',
   feedback: '反馈问题',
   loadFailed: '无法刷新系统信息，暂时保留最近一次读取的数据。',
   featuresHelp:
@@ -77,6 +93,15 @@ export const settingsUiEn = {
   help: 'Show help',
   back: 'Back to console',
   saveCapture: 'Save capture',
+  loopOut: 'HDMI loop-out',
+  loopOutHelp:
+    'Show the HDMI IN picture on the local HDMI OUT while remote KVM keeps working.',
+  edid: 'EDID',
+  edidDefault: 'Default (DELL D2721H 1080p60)',
+  edidCustom: 'Custom EDID (hex)',
+  edidPlaceholder: 'Paste 512 hex chars (256-byte EDID); leave empty for default',
+  edidHelp:
+    'Applies when you save capture settings. HDMI drops for about 2 seconds while switching, so the target sees a new display.',
   saveEncoder: 'Save encoder',
   saveConnection: 'Save connection',
   load: 'System monitoring',
@@ -97,12 +122,19 @@ export const settingsUiEn = {
   architecture: 'Architecture',
   kernel: 'Kernel version',
   hostname: 'Hostname',
+  buildDate: 'Build Date',
+  deviceModel: 'Device Model',
+  forkBuild: 'FORK',
+  forkBuildHint: 'Unofficial fork build with local optimizations',
+
+
   copyInfo: 'Copy information',
   copied: 'Information copied',
   copyFailed: 'Copy failed. Select and copy the information manually.',
   unavailable: 'Unavailable',
   project: 'Project',
   docs: 'Documentation',
+  firmwareDownload: 'Firmware Downloads',
   feedback: 'Report an issue',
   loadFailed: 'Could not refresh system information. Showing the most recent data.',
   featuresHelp:

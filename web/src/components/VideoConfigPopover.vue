@@ -35,14 +35,14 @@ import { useConfigStore } from '@/stores/config'
 import { useVideoDeviceConfiguration } from '@/composables/useVideoDeviceConfiguration'
 import type { VideoRotation } from '@/composables/useVideoScaling'
 import VideoInputFields from '@/components/VideoInputFields.vue'
-import { isWebCodecsAvailable, isPrivateOrOverlayHost } from '@/composables/useH264Direct'
+import { isWebCodecsAvailable } from '@/composables/useH264Direct'
 
 export type VideoMode = 'mjpeg' | 'h264' | 'h265' | 'vp8' | 'vp9'
 
 const props = defineProps<{
   open: boolean
   videoMode: VideoMode
-  transport?: 'auto' | 'h264' | 'webrtc'
+  transport?: 'h264' | 'webrtc' | 'host'
   videoRotation: VideoRotation
   side?: 'top' | 'right' | 'bottom' | 'left'
 }>()
@@ -50,25 +50,30 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:open', value: boolean): void
   (e: 'update:videoMode', value: VideoMode): void
-  (e: 'update:transport', value: 'auto' | 'h264' | 'webrtc'): void
+  (e: 'update:transport', value: 'h264' | 'webrtc' | 'host'): void
   (e: 'update:videoRotation', value: VideoRotation): void
 }>()
 
 const { t } = useI18n()
 
 const webCodecsAvailable = isWebCodecsAvailable()
-const displayMode = computed<'mjpeg' | 'webrtc' | 'direct'>(() => {
+const displayMode = computed<'mjpeg' | 'webrtc' | 'direct' | 'host'>(() => {
   if (props.videoMode === 'mjpeg') return 'mjpeg'
-  const transport = props.transport ?? 'auto'
+  const transport = props.transport ?? 'webrtc'
   if (transport === 'h264') return 'direct'
-  if (transport === 'auto' && isPrivateOrOverlayHost() && webCodecsAvailable) return 'direct'
+  if (transport === 'host') return 'host'
   return 'webrtc'
 })
 function handleDisplayModeChange(value: unknown) {
   const mode = String(value ?? '')
   if (mode === 'mjpeg') {
-    emit('update:transport', 'auto')
+    emit('update:transport', 'webrtc')
     handleVideoModeChange('mjpeg')
+    return
+  }
+  if (mode === 'host') {
+    if (props.videoMode === 'mjpeg') handleVideoModeChange('h264')
+    emit('update:transport', 'host')
     return
   }
   if (mode === 'direct') {
@@ -181,6 +186,15 @@ const selectedFormat = ref<string>('')
 const selectedResolution = ref<string>('')
 const selectedFps = ref<number | null>(30)
 const selectedBitratePreset = ref<'Speed' | 'Balanced' | 'Quality'>('Balanced')
+watch(
+  () => configStore.stream?.bitrate_preset,
+  preset => {
+    if (preset && preset.type !== 'Custom') {
+      selectedBitratePreset.value = preset.type
+    }
+  },
+  { immediate: true },
+)
 const isDirty = ref(false)
 
 const videoConfiguration = useVideoDeviceConfiguration({
@@ -279,6 +293,16 @@ const selectedEncoderOption = computed(
   () => encoderOptions.value.find(option => option.value === selectedEncoderValue.value) || null,
 )
 
+// Direct H.264 固定为 H.264，只展示实际使用的后端
+const directBackendName = computed(() => {
+  const fixed = fixedBackend.value
+  if (fixed) return fixed.name
+  const codecBackend = codecs.value.find(codec => codec.id === 'h264')?.backend
+  if (!codecBackend) return ''
+  const found = backends.value.find(backend => backend.id === codecBackend)
+  return found ? found.name : String(codecBackend).toUpperCase()
+})
+
 async function handleEncoderChange(value: unknown) {
   const codecId = String(value ?? '')
   if (!codecId) return
@@ -314,7 +338,7 @@ async function loadCodecs() {
     console.info('[VideoConfig] Failed to load codecs')
     codecs.value = [
       { id: 'mjpeg', name: 'MJPEG / HTTP', protocol: 'http', hardware: false, backend: 'software', available: true },
-      { id: 'h264', name: 'H.264 / WebRTC', protocol: 'webrtc', hardware: false, backend: 'software', available: true },
+      { id: 'h264', name: 'H.264', protocol: 'webrtc', hardware: false, backend: 'software', available: true },
     ]
   } finally {
     loadingCodecs.value = false
@@ -463,6 +487,7 @@ async function applyBitratePreset(preset: 'Speed' | 'Balanced' | 'Quality') {
     await streamApi.setBitratePreset(bitratePreset)
   } catch (e) {
     console.info('[VideoConfig] Failed to apply bitrate preset:', e)
+    toast.error(t('actionbar.bitrateApplyFailed'))
   } finally {
     applyingBitrate.value = false
   }
@@ -605,12 +630,16 @@ watch(
             >
               <SelectTrigger size="sm" class="w-full text-xs">
                 <span class="truncate">
-                  {{ displayMode === 'mjpeg' ? 'MJPEG' : displayMode === 'direct' ? t('actionbar.modeDirect') : 'WebRTC' }}
+                  {{ displayMode === 'mjpeg' ? 'MJPEG'
+                    : displayMode === 'direct' ? t('actionbar.modeDirect')
+                    : displayMode === 'host' ? t('actionbar.modeWebrtcDirect')
+                    : 'WebRTC' }}
                 </span>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="mjpeg" class="text-xs">MJPEG</SelectItem>
                 <SelectItem value="webrtc" class="text-xs">WebRTC</SelectItem>
+                <SelectItem value="host" class="text-xs">{{ t('actionbar.modeWebrtcDirect') }}</SelectItem>
                 <SelectItem value="direct" class="text-xs" :disabled="!webCodecsAvailable">
                   {{ t('actionbar.modeDirect') }}
                 </SelectItem>
@@ -624,7 +653,20 @@ watch(
               <Label class="text-xs text-muted-foreground">{{ t('actionbar.codec') }}</Label>
               <HelpTooltip :content="t('actionbar.videoModeHint')" icon-size="sm" side="right" />
             </div>
+            <div
+              v-if="displayMode === 'direct'"
+              class="flex items-center gap-2 h-8 px-2 rounded-md border bg-muted/30"
+            >
+              <span class="text-xs font-medium">H.264</span>
+              <span
+                v-if="directBackendName"
+                class="text-[10px] px-1.5 py-0.5 rounded bg-info/10 text-info"
+              >
+                {{ directBackendName }}
+              </span>
+            </div>
             <Select
+              v-else
               :model-value="selectedEncoderValue"
               @update:model-value="handleEncoderChange"
               :disabled="loadingCodecs || encoderOptions.length === 0 || isRtspCodecLocked"
@@ -696,12 +738,11 @@ watch(
             </div>
             <div class="grid grid-cols-3 gap-1.5">
               <Button
-                variant="outline"
+                :variant="selectedBitratePreset === 'Speed' ? 'secondary' : 'outline'"
                 size="sm"
-                :class="[
-                  'h-auto py-1.5 px-2 flex flex-col items-center gap-0.5',
-                  selectedBitratePreset === 'Speed' && 'border-primary bg-primary/10'
-                ]"
+                class="h-auto py-1.5 px-2 flex flex-col items-center gap-0.5"
+                :class="selectedBitratePreset === 'Speed' ? 'border-primary shadow-inner' : ''"
+                :aria-pressed="selectedBitratePreset === 'Speed'"
                 :disabled="applyingBitrate"
                 @click="handleBitratePresetChange('Speed')"
               >
@@ -709,12 +750,11 @@ watch(
                 <span class="text-[10px] font-medium">{{ t('actionbar.bitrateSpeed') }}</span>
               </Button>
               <Button
-                variant="outline"
+                :variant="selectedBitratePreset === 'Balanced' ? 'secondary' : 'outline'"
                 size="sm"
-                :class="[
-                  'h-auto py-1.5 px-2 flex flex-col items-center gap-0.5',
-                  selectedBitratePreset === 'Balanced' && 'border-primary bg-primary/10'
-                ]"
+                class="h-auto py-1.5 px-2 flex flex-col items-center gap-0.5"
+                :class="selectedBitratePreset === 'Balanced' ? 'border-primary shadow-inner' : ''"
+                :aria-pressed="selectedBitratePreset === 'Balanced'"
                 :disabled="applyingBitrate"
                 @click="handleBitratePresetChange('Balanced')"
               >
@@ -722,12 +762,11 @@ watch(
                 <span class="text-[10px] font-medium">{{ t('actionbar.bitrateBalanced') }}</span>
               </Button>
               <Button
-                variant="outline"
+                :variant="selectedBitratePreset === 'Quality' ? 'secondary' : 'outline'"
                 size="sm"
-                :class="[
-                  'h-auto py-1.5 px-2 flex flex-col items-center gap-0.5',
-                  selectedBitratePreset === 'Quality' && 'border-primary bg-primary/10'
-                ]"
+                class="h-auto py-1.5 px-2 flex flex-col items-center gap-0.5"
+                :class="selectedBitratePreset === 'Quality' ? 'border-primary shadow-inner' : ''"
+                :aria-pressed="selectedBitratePreset === 'Quality'"
                 :disabled="applyingBitrate"
                 @click="handleBitratePresetChange('Quality')"
               >

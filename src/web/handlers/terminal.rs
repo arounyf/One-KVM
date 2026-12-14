@@ -6,6 +6,7 @@ use axum::{
     },
     http::{Request, StatusCode},
     response::Response,
+    Json,
 };
 use futures::{SinkExt, StreamExt};
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use crate::extensions::TTYD_SOCKET_PATH;
 #[cfg(windows)]
 use crate::extensions::TTYD_TCP_ADDR;
 use crate::state::AppState;
+use serde_json::{json, Value};
 
 pub async fn terminal_ws(
     State(_state): State<Arc<AppState>>,
@@ -225,6 +227,15 @@ async fn connect_ttyd() -> std::io::Result<UnixStream> {
 #[cfg(windows)]
 async fn connect_ttyd() -> std::io::Result<TcpStream> {
     TcpStream::connect(TTYD_TCP_ADDR).await
+}
+
+pub async fn terminal_reset() -> Result<Json<Value>, AppError> {
+    // 会话名与 extensions.ttyd.command 约定一致；不存在时忽略错误
+    let _ = tokio::process::Command::new("tmux")
+        .args(["kill-session", "-t", "one-kvm"])
+        .status()
+        .await;
+    Ok(Json(json!({ "success": true })))
 }
 
 pub async fn terminal_index(

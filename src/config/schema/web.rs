@@ -28,6 +28,10 @@ pub struct VideoConfig {
     pub height: u32,
     pub fps: u32,
     pub quality: u32,
+    /// HDMI 环出：把 HDMI IN 画面同时输出到本地 HDMI OUT
+    pub loop_out_enabled: bool,
+    /// EDID：空 = 驱动内置（DELL D2721H 1080p60），或 256 字节 hex
+    pub edid: String,
 }
 
 impl Default for VideoConfig {
@@ -39,6 +43,8 @@ impl Default for VideoConfig {
             height: 1080,
             fps: 30,
             quality: 80,
+            loop_out_enabled: false,
+            edid: String::new(),
         }
     }
 }

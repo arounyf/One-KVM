@@ -14,6 +14,8 @@ export interface VideoConfig {
 	height: number;
 	fps: number;
 	quality: number;
+	loop_out_enabled?: boolean;
+	edid?: string;
 }
 
 export interface BluetoothHidConfig {
@@ -172,10 +174,17 @@ export type BitratePreset =
 	| { type: "Quality", value?: undefined }
 	| { type: "Custom", value: number };
 
+export interface BitrateProfiles {
+	speed_kbps: number;
+	balanced_kbps: number;
+	quality_kbps: number;
+}
+
 export interface StreamConfig {
 	mode: StreamMode;
 	encoder: EncoderType;
 	bitrate_preset: BitratePreset;
+	bitrate_profiles: BitrateProfiles;
 	stun_server?: string;
 	turn_server?: string;
 	turn_username?: string;
@@ -660,6 +669,7 @@ export interface StreamConfigResponse {
 	mode: StreamMode;
 	encoder: EncoderType;
 	bitrate_preset: BitratePreset;
+	bitrate_profiles: BitrateProfiles;
 	/** Whether public ICE servers are available (compile-time decision) */
 	has_public_ice_servers: boolean;
 	/** Whether public ICE servers are currently in use (when STUN/TURN are unset) */
@@ -674,6 +684,7 @@ export interface StreamConfigUpdate {
 	mode?: StreamMode;
 	encoder?: EncoderType;
 	bitrate_preset?: BitratePreset;
+	bitrate_profiles?: BitrateProfiles;
 	/**
 	 * STUN server URL (e.g., "stun:stun.l.google.com:19302")
 	 * Leave empty to use public ICE servers
@@ -692,7 +703,6 @@ export interface StreamConfigUpdate {
 
 export interface TtydConfigUpdate {
 	enabled?: boolean;
-	shell?: string;
 }
 
 export interface VideoConfigUpdate {
@@ -702,6 +712,8 @@ export interface VideoConfigUpdate {
 	height?: number;
 	fps?: number;
 	quality?: number;
+	loop_out_enabled?: boolean;
+	edid?: string;
 }
 
 export interface VncConfigResponse {

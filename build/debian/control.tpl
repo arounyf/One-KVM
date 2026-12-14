@@ -21,4 +21,4 @@ Description: A open and lightweight IP-KVM solution written in Rust
   * Classic Bluetooth keyboard and mouse via BlueZ
   * Mass storage device for ISO/IMG mounting
   * ATX power control via GPIO or USB relay
-Homepage: https://github.com/mofeng-git/One-KVM
+Homepage: https://github.com/arounyf/One-KVM

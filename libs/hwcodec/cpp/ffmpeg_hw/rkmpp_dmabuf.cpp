@@ -138,11 +138,11 @@ extern "C" RkmppDmaEncoder *rkmpp_dma_new(
         !set_cfg(e, "codec:type", codec ? MPP_VIDEO_CodingHEVC : MPP_VIDEO_CodingAVC)) {
         delete e; return nullptr;
     }
-    // Match the browser-friendly baseline profile used by the existing RKMPP
-    // byte encoder, rather than inheriting MPP's High-profile default.
+    // High profile + CABAC + 8x8: better compression at the same bitrate.
+    // Modern browsers all support H.264 High profile.
     const int level = int64_t(width) * height * fps <= int64_t(1920) * 1080 * 60 ? 42 : 52;
-    if (!codec && (!set_cfg(e, "h264:profile", 66) || !set_cfg(e, "h264:level", level) ||
-                   !set_cfg(e, "h264:cabac_en", 0) || !set_cfg(e, "h264:trans8x8", 0))) {
+    if (!codec && (!set_cfg(e, "h264:profile", 100) || !set_cfg(e, "h264:level", level) ||
+                   !set_cfg(e, "h264:cabac_en", 1) || !set_cfg(e, "h264:trans8x8", 1))) {
         delete e; return nullptr;
     }
     if (rkmpp_dma_reconfigure(e, kbps, gop)) { delete e; return nullptr; }

@@ -40,6 +40,8 @@ import {
   ChevronDown,
   Keyboard,
   Scaling,
+  Command,
+  Loader2,
 } from 'lucide-vue-next'
 import PasteModal from '@/components/PasteModal.vue'
 import AtxPopover from '@/components/AtxPopover.vue'
@@ -48,7 +50,6 @@ import HidConfigPopover from '@/components/HidConfigPopover.vue'
 import AudioConfigPopover from '@/components/AudioConfigPopover.vue'
 import MsdDialog from '@/components/MsdDialog.vue'
 import VideoDisplayControls from '@/components/VideoDisplayControls.vue'
-import KeyboardShortcutsPopover from '@/components/KeyboardShortcutsPopover.vue'
 import type { KeyboardShortcut } from '@/lib/keyboardShortcuts'
 import type { ConsoleLayout } from '@/composables/useConsoleLayout'
 
@@ -62,7 +63,7 @@ const props = defineProps<{
   layout?: ConsoleLayout
   mouseMode?: 'absolute' | 'relative'
   videoMode?: VideoMode
-  transport?: 'auto' | 'h264' | 'webrtc'
+  transport?: 'h264' | 'webrtc' | 'host'
   videoRotation?: VideoRotation
   ttydRunning?: boolean
   showPower?: boolean
@@ -79,6 +80,7 @@ const props = defineProps<{
   shortcutsReady?: boolean
   shortcutInputBusy?: boolean
   shortcutBusy?: boolean
+  shortcutsOpen?: boolean
 }>()
 const isSidebarLayout = computed(() => props.layout === 'sidebar')
 const isFloatingLayout = computed(() => props.layout === 'floating')
@@ -106,13 +108,14 @@ const emit = defineEmits<{
   (e: 'toggleVirtualKeyboard'): void
   (e: 'toggleMouseMode'): void
   (e: 'update:videoMode', mode: VideoMode): void
-  (e: 'update:transport', mode: 'auto' | 'h264' | 'webrtc'): void
+  (e: 'update:transport', mode: 'h264' | 'webrtc' | 'host'): void
   (e: 'update:videoRotation', rotation: VideoRotation): void
   (e: 'powerShort'): void
   (e: 'powerLong'): void
   (e: 'reset'): void
   (e: 'wol', macAddress: string): void
   (e: 'openTerminal'): void
+  (e: 'toggleShortcuts'): void
   (e: 'executeShortcut', shortcut: KeyboardShortcut): void
   (e: 'cancelShortcut'): void
 }>()
@@ -123,7 +126,6 @@ const videoPopoverOpen = ref(false)
 const hidPopoverOpen = ref(false)
 const audioPopoverOpen = ref(false)
 const msdDialogOpen = ref(false)
-const shortcutsOpen = ref(false)
 
 const mobileAtxOpen = ref(false)
 const mobilePasteOpen = ref(false)
@@ -269,7 +271,6 @@ watch([() => props.layout, floatingCollapsed, minimalDisplayControls], () => {
   hidPopoverOpen.value = false
   audioPopoverOpen.value = false
   msdDialogOpen.value = false
-  shortcutsOpen.value = false
   mobileAtxOpen.value = false
   mobilePasteOpen.value = false
   void observeLayout()
@@ -399,7 +400,7 @@ const hasRightOverflow = computed(() => {
           <VideoConfigPopover
             v-model:open="videoPopoverOpen"
             :video-mode="props.videoMode || 'mjpeg'"
-            :transport="props.transport || 'auto'"
+            :transport="props.transport || 'webrtc'"
             :video-rotation="props.videoRotation ?? 0"
             :side="isSidebarLayout ? 'right' : 'bottom'"
             @update:video-mode="emit('update:videoMode', $event)"
@@ -534,15 +535,21 @@ const hasRightOverflow = computed(() => {
           @toggle-virtual-keyboard="emit('toggleVirtualKeyboard')"
         />
 
-        <KeyboardShortcutsPopover
-          v-model:open="shortcutsOpen"
-          :ready="props.shortcutsReady === true"
-          :input-busy="props.shortcutInputBusy"
-          :busy="props.shortcutBusy"
-          :side="isSidebarLayout ? 'right' : 'bottom'"
-          @execute="emit('executeShortcut', $event)"
-          @cancel="emit('cancelShortcut')"
-        />
+        <Button
+          data-fixed-action
+          data-shortcut-surface
+          variant="ghost"
+          size="sm"
+          class="size-8 p-0 text-xs sm:w-auto sm:gap-1.5 sm:px-2"
+          :aria-label="t('actionbar.shortcuts')"
+          :title="t('actionbar.shortcuts')"
+          :aria-pressed="!!props.shortcutsOpen"
+          @click="emit('toggleShortcuts')"
+        >
+          <Loader2 v-if="props.shortcutBusy" class="size-3.5 animate-spin sm:size-4" />
+          <Command v-else class="size-3.5 sm:size-4" />
+          <span class="hidden xl:inline">{{ t('actionbar.shortcuts') }}</span>
+        </Button>
 
         <!-- Connection Stats - Adaptive -->
         <div v-if="isVisible('stats')">
@@ -572,6 +579,7 @@ const hasRightOverflow = computed(() => {
                   class="h-8 gap-1.5 text-xs"
                   :disabled="!props.ttydRunning"
                   :aria-label="t('actionbar.webTerminal')"
+                  :title="t('extensions.ttyd.title')"
                   :aria-pressed="!!props.terminalOpen"
                   @click="emit('openTerminal')"
                 >

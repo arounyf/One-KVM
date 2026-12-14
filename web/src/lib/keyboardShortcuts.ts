@@ -26,6 +26,20 @@ export const keyboardShortcuts: KeyboardShortcut[] = [
   combination('force-quit', 'Cmd+Opt+Esc', [Key.MetaLeft, Key.AltLeft, Key.Escape]),
 ]
 
+/** 开机 / 装机常用：BIOS 设置、启动菜单、恢复 */
+export const bootShortcuts: KeyboardShortcut[] = [
+  combination('boot-f1', 'F1', [Key.F1]),
+  combination('boot-f2', 'F2', [Key.F2]),
+  combination('boot-del', 'Del', [Key.Delete]),
+  combination('boot-f7', 'F7', [Key.F7]),
+  combination('boot-f8', 'F8', [Key.F8]),
+  combination('boot-f9', 'F9', [Key.F9]),
+  combination('boot-f10', 'F10', [Key.F10]),
+  combination('boot-f11', 'F11', [Key.F11]),
+  combination('boot-f12', 'F12', [Key.F12]),
+  combination('boot-esc', 'Esc', [Key.Escape]),
+]
+
 function sysrq(letter: string, key: Key, destructive = false): KeyboardShortcut {
   return {
     id: `sysrq-${letter.toLowerCase()}`, label: letter,

@@ -71,6 +71,7 @@ import LanguageToggleButton from '@/components/LanguageToggleButton.vue'
 import TerminalDialog from '@/components/TerminalDialog.vue'
 import TotpSettingsCard from '@/components/TotpSettingsCard.vue'
 import VideoInputFields from '@/components/VideoInputFields.vue'
+import { edidPresets } from '@/lib/edidPresets'
 import ExtensionConfigModeEditor from '@/components/ExtensionConfigModeEditor.vue'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
@@ -462,7 +463,7 @@ const showLogs = ref<Record<string, boolean>>({
 const showTerminalDialog = ref(false)
 
 const extConfig = ref({
-  ttyd: { enabled: false, shell: '/bin/bash' },
+  ttyd: { enabled: false },
   gostc: { enabled: false, addr: '', key: '', tls: true },
   easyfrp: { enabled: false, control_urls: [] as string[] },
   easytier: {
@@ -630,7 +631,24 @@ const autoRestartFailed = ref(false)
 // For HTTPS targets: can't poll (self-signed cert), show manual link instead
 const autoRestartManualUrl = ref<string | null>(null)
 const autoRestartCountdown = ref(0)
-const updateChannel = ref<UpdateChannel>('stable')
+const savedUpdateChannel = localStorage.getItem('one-kvm-update-channel')
+const initialUpdateChannel: UpdateChannel =
+  savedUpdateChannel === 'stable' || savedUpdateChannel === 'beta'
+    ? savedUpdateChannel
+    : systemStore.version?.includes('-beta')
+      ? 'beta'
+      : 'stable'
+const updateChannel = ref<UpdateChannel>(initialUpdateChannel)
+
+watch(
+  () => systemStore.version,
+  (version) => {
+    if (!localStorage.getItem('one-kvm-update-channel') && version?.includes('-beta')) {
+      updateChannel.value = 'beta'
+    }
+  },
+  { immediate: true },
+)
 const updateOverview = ref<UpdateOverviewResponse | null>(null)
 const updateStatus = ref<UpdateStatusResponse | null>(null)
 const updateLoading = ref(false)
@@ -706,12 +724,25 @@ const devices = ref<Pick<DeviceList, 'video' | 'serial' | 'audio' | 'udc'>>({
   udc: [],
 })
 
+const videoEdidChoice = ref<string>('default')
+function onEdidChoiceChange(value: unknown) {
+  const choice = String(value ?? '')
+  videoEdidChoice.value = choice
+  if (choice === 'default') {
+    config.value.video_edid = ''
+  } else if (choice !== 'custom') {
+    config.value.video_edid = edidPresets.find((preset) => preset.id === choice)?.hex ?? ''
+  }
+}
+
 const config = ref({
   video_device: '',
   video_format: '',
   video_width: 1920,
   video_height: 1080,
   video_fps: 30,
+  video_loop_out: false,
+  video_edid: '',
   hid_backend: 'ch9329',
   hid_serial_device: '',
   hid_serial_baudrate: 9600,
@@ -732,6 +763,9 @@ const config = ref({
   otg_network_driver: 'ncm' as 'ncm' | 'ecm' | 'rndis',
   otg_network_interface: '',
   encoder_backend: 'auto',
+  bitrate_speed_kbps: 1000,
+  bitrate_balanced_kbps: 4000,
+  bitrate_quality_kbps: 8000,
   stun_server: '',
   turn_server: '',
   turn_username: '',
@@ -1482,17 +1516,30 @@ async function saveVideoCard(card: 'capture' | 'encoder' | 'connection') {
     if (card === 'capture') {
       await configStore.updateVideo(
         isSourceFollowing.value
-          ? { device: config.value.video_device || undefined }
+          ? {
+              device: config.value.video_device || undefined,
+              edid: config.value.video_edid,
+              loop_out_enabled: config.value.video_loop_out,
+            }
           : {
               device: config.value.video_device || undefined,
               format: config.value.video_format || undefined,
               width: config.value.video_width,
               height: config.value.video_height,
               fps: toConfigFps(config.value.video_fps),
+              edid: config.value.video_edid,
+              loop_out_enabled: config.value.video_loop_out,
             },
       )
     } else if (card === 'encoder') {
-      await configStore.updateStream({ encoder: config.value.encoder_backend as any })
+      await configStore.updateStream({
+        encoder: config.value.encoder_backend as any,
+        bitrate_profiles: {
+          speed_kbps: Math.max(256, Number(config.value.bitrate_speed_kbps) || 1000),
+          balanced_kbps: Math.max(256, Number(config.value.bitrate_balanced_kbps) || 4000),
+          quality_kbps: Math.max(256, Number(config.value.bitrate_quality_kbps) || 8000),
+        },
+      })
     } else {
       await configStore.updateStream({
         stun_server: config.value.stun_server.trim(),
@@ -1651,12 +1698,17 @@ async function loadConfig() {
         : Promise.resolve(null),
     ])
 
+    const savedEdid = (video.edid || '').toLowerCase()
+    const savedPreset = edidPresets.find((preset) => preset.hex.toLowerCase() === savedEdid)
+    videoEdidChoice.value = !savedEdid ? 'default' : savedPreset ? savedPreset.id : 'custom'
     config.value = {
       video_device: video.device || '',
+      video_edid: video.edid || '',
       video_format: video.format || '',
       video_width: video.width || 1920,
       video_height: video.height || 1080,
       video_fps: video.fps || 30,
+      video_loop_out: video.loop_out_enabled ?? false,
       hid_backend: hid.backend || 'none',
       hid_serial_device: hid.ch9329_port || '',
       hid_serial_baudrate: hid.ch9329_baudrate || 9600,
@@ -1678,6 +1730,9 @@ async function loadConfig() {
       uac_enabled: uac?.enabled ?? false,
       otg_network_interface: otgNetwork?.bridge_interface ?? '',
       encoder_backend: stream.encoder || 'auto',
+      bitrate_speed_kbps: stream.bitrate_profiles?.speed_kbps ?? 1000,
+      bitrate_balanced_kbps: stream.bitrate_profiles?.balanced_kbps ?? 4000,
+      bitrate_quality_kbps: stream.bitrate_profiles?.quality_kbps ?? 8000,
       stun_server: stream.stun_server || '',
       turn_server: stream.turn_server || '',
       turn_username: stream.turn_username || '',
@@ -1779,7 +1834,6 @@ async function loadExtensions(only?: ExtensionConfigId) {
       if (!only || only === 'ttyd')
         extConfig.value.ttyd = {
           enabled: ttyd.enabled,
-          shell: ttyd.shell,
         }
       if (!only || only === 'gostc')
         extConfig.value.gostc = {
@@ -2465,6 +2519,7 @@ onMounted(async () => {
 })
 
 watch(updateChannel, async () => {
+  localStorage.setItem('one-kvm-update-channel', updateChannel.value)
   if (activeSection.value === 'about') {
     await loadUpdateOverview()
   }
@@ -2866,6 +2921,7 @@ watch(isWindows, () => {
               <CardContent class="space-y-4">
                 <div class="settings-field space-y-2">
                   <Label for="video-device">{{ t('settings.videoDevice') }}</Label>
+                  <div class="space-y-2">
                   <Select
                     :model-value="config.video_device"
                     @update:model-value="
@@ -2885,9 +2941,30 @@ watch(isWindows, () => {
                       }}</SelectItem>
                     </SelectContent>
                   </Select>
+                  <div
+                    v-if="selectedDevice?.control_mode === 'source_following'"
+                    class="w-full"
+                  >
+                    <VideoInputFields
+                      spread
+                      :device="selectedDevice"
+                      :formats="availableFormatOptions"
+                      :resolutions="availableResolutions"
+                      :fps-options="availableFps"
+                      :format="config.video_format"
+                      :resolution="videoResolutionSelection"
+                      :fps="config.video_fps"
+                      :refreshing="refreshingInputStatus"
+                      @update:format="config.video_format = $event"
+                      @update:resolution="videoResolutionSelection = $event"
+                      @update:fps="config.video_fps = $event"
+                      @refresh="refreshInputStatus"
+                    />
+                  </div>
+                  </div>
                 </div>
                 <VideoInputFields
-                  v-if="selectedDevice"
+                  v-if="selectedDevice && selectedDevice.control_mode !== 'source_following'"
                   :device="selectedDevice"
                   :formats="availableFormatOptions"
                   :resolutions="availableResolutions"
@@ -2901,6 +2978,35 @@ watch(isWindows, () => {
                   @update:fps="config.video_fps = $event"
                   @refresh="refreshInputStatus"
                 />
+                <div class="flex items-center gap-6 border-t border-border/60 pt-4">
+                  <Label for="video-loop-out" class="w-[180px] shrink-0">{{ t('settingsUi.loopOut') }}</Label>
+                  <Switch id="video-loop-out" v-model="config.video_loop_out" />
+                </div>
+                <div class="flex items-start gap-6 border-t border-border/60 pt-4">
+                  <Label for="video-edid" class="w-[180px] shrink-0 pt-2">{{ t('settingsUi.edid') }}</Label>
+                  <div class="min-w-0 flex-1 space-y-2">
+                    <Select :model-value="videoEdidChoice" @update:model-value="onEdidChoiceChange">
+                      <SelectTrigger id="video-edid" class="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="default">{{ t('settingsUi.edidDefault') }}</SelectItem>
+                        <SelectItem v-for="preset in edidPresets" :key="preset.id" :value="preset.id">
+                          {{ preset.name }}
+                        </SelectItem>
+                        <SelectItem value="custom">{{ t('settingsUi.edidCustom') }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <textarea
+                      v-if="videoEdidChoice === 'custom'"
+                      v-model="config.video_edid"
+                      rows="4"
+                      spellcheck="false"
+                      class="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs"
+                      :placeholder="t('settingsUi.edidPlaceholder')"
+                    />
+                  </div>
+                </div>
               </CardContent>
             </Card>
 
@@ -2959,6 +3065,47 @@ watch(isWindows, () => {
                       variant="outline"
                       >{{ format.toUpperCase() }}</Badge
                     >
+                  </div>
+                </div>
+                <div class="settings-field space-y-2">
+                  <Label>{{ t('settings.bitrateProfiles') }}</Label>
+                  <div class="grid gap-3 sm:grid-cols-3">
+                    <div class="space-y-1">
+                      <Label for="bitrate-speed" class="text-xs">{{
+                        t('actionbar.bitrateSpeed')
+                      }}</Label>
+                      <Input
+                        id="bitrate-speed"
+                        v-model.number="config.bitrate_speed_kbps"
+                        type="number"
+                        min="256"
+                        step="100"
+                      />
+                    </div>
+                    <div class="space-y-1">
+                      <Label for="bitrate-balanced" class="text-xs">{{
+                        t('actionbar.bitrateBalanced')
+                      }}</Label>
+                      <Input
+                        id="bitrate-balanced"
+                        v-model.number="config.bitrate_balanced_kbps"
+                        type="number"
+                        min="256"
+                        step="100"
+                      />
+                    </div>
+                    <div class="space-y-1">
+                      <Label for="bitrate-quality" class="text-xs">{{
+                        t('actionbar.bitrateQuality')
+                      }}</Label>
+                      <Input
+                        id="bitrate-quality"
+                        v-model.number="config.bitrate_quality_kbps"
+                        type="number"
+                        min="256"
+                        step="100"
+                      />
+                    </div>
                   </div>
                 </div>
               </CardContent>
@@ -4702,15 +4849,6 @@ watch(isWindows, () => {
                         :disabled="isExtRunning(extensions?.ttyd?.status)"
                       />
                     </div>
-                    <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
-                      <Label class="sm:text-right">{{ t('extensions.ttyd.shell') }}</Label>
-                      <Input
-                        v-model="extConfig.ttyd.shell"
-                        class="sm:col-span-3"
-                        :placeholder="isWindows ? 'cmd' : '/bin/bash'"
-                        :disabled="isExtRunning(extensions?.ttyd?.status)"
-                      />
-                    </div>
                   </div>
                   <!-- Logs -->
                   <div class="space-y-2">
@@ -6302,7 +6440,7 @@ watch(isWindows, () => {
                   <div class="flex items-center justify-between gap-4">
                     <h3 class="text-sm font-semibold">{{ t('settings.releaseNotes') }}</h3>
                     <a
-                      href="https://github.com/mofeng-git/One-KVM/releases"
+                      href="https://github.com/arounyf/One-KVM/releases"
                       target="_blank"
                       rel="noopener noreferrer"
                       class="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:underline"

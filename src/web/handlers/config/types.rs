@@ -47,6 +47,8 @@ pub struct VideoConfigUpdate {
     pub height: Option<u32>,
     pub fps: Option<u32>,
     pub quality: Option<u32>,
+    pub loop_out_enabled: Option<bool>,
+    pub edid: Option<String>,
 }
 
 impl VideoConfigUpdate {
@@ -115,6 +117,12 @@ impl VideoConfigUpdate {
         if let Some(quality) = self.quality {
             config.quality = quality;
         }
+        if let Some(loop_out_enabled) = self.loop_out_enabled {
+            config.loop_out_enabled = loop_out_enabled;
+        }
+        if let Some(ref edid) = self.edid {
+            config.edid = edid.clone();
+        }
     }
 }
 
@@ -151,6 +159,7 @@ pub struct StreamConfigResponse {
     pub mode: StreamMode,
     pub encoder: EncoderType,
     pub bitrate_preset: BitratePreset,
+    pub bitrate_profiles: crate::config::BitrateProfiles,
     /// Whether public ICE servers are available (compile-time decision)
     pub has_public_ice_servers: bool,
     /// Whether public ICE servers are currently in use (when STUN/TURN are unset)
@@ -168,6 +177,7 @@ impl From<&StreamConfig> for StreamConfigResponse {
             mode: config.mode.clone(),
             encoder: config.encoder.clone(),
             bitrate_preset: config.bitrate_preset,
+            bitrate_profiles: config.bitrate_profiles,
             has_public_ice_servers: public_ice::is_configured(),
             using_public_ice_servers: config.is_using_public_ice_servers(),
             stun_server: config.stun_server.clone(),
@@ -184,6 +194,7 @@ pub struct StreamConfigUpdate {
     pub mode: Option<StreamMode>,
     pub encoder: Option<EncoderType>,
     pub bitrate_preset: Option<BitratePreset>,
+    pub bitrate_profiles: Option<crate::config::BitrateProfiles>,
     /// STUN server URL (e.g., "stun:stun.l.google.com:19302")
     /// Leave empty to use public ICE servers
     pub stun_server: Option<String>,
@@ -228,6 +239,9 @@ impl StreamConfigUpdate {
         }
         if let Some(preset) = self.bitrate_preset {
             config.bitrate_preset = preset;
+        }
+        if let Some(profiles) = self.bitrate_profiles {
+            config.bitrate_profiles = profiles;
         }
         // STUN/TURN settings - empty string means clear (use public servers), Some("value") means set custom
         if let Some(ref stun) = self.stun_server {

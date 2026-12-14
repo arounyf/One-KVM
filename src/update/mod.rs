@@ -12,7 +12,7 @@ use tokio::sync::{broadcast, RwLock, Semaphore};
 use crate::error::{AppError, Result};
 use crate::state::ShutdownAction;
 
-const DEFAULT_UPDATE_BASE_URL: &str = "https://update.one-kvm.cn";
+const DEFAULT_UPDATE_BASE_URL: &str = "https://dl.runyf.cn/one-kvm";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -68,6 +68,8 @@ pub struct UpdateOverviewResponse {
     pub success: bool,
     pub current_version: String,
     pub channel: UpdateChannel,
+    pub stable_version: String,
+    pub beta_version: String,
     pub latest_version: String,
     pub upgrade_available: bool,
     pub target_version: Option<String>,
@@ -107,6 +109,35 @@ pub struct UpdateStatusResponse {
     pub last_error: Option<String>,
 }
 
+
+
+#[derive(Debug, Clone, Deserialize, Default)]
+struct LocalBaseManifest {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    device_model: Option<String>,
+    #[serde(default)]
+    kernel: Option<String>,
+    #[serde(default)]
+    built_at: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    build_id: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    git_commit: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BaseStatusResponse {
+    pub success: bool,
+    pub model: String,
+    pub device_model: String,
+    pub kernel: String,
+    pub built_at: String,
+}
+
 pub struct UpdateService {
     client: reqwest::Client,
     base_url: String,
@@ -134,6 +165,36 @@ impl UpdateService {
                 last_error: None,
             }),
             upgrade_permit: Arc::new(Semaphore::new(1)),
+        }
+    }
+
+
+
+    pub async fn base_status(&self) -> BaseStatusResponse {
+        let local = read_local_base_manifest();
+        let model = local
+            .as_ref()
+            .and_then(|manifest| manifest.model.clone())
+            .unwrap_or_else(|| "unknown".to_string());
+        let kernel = local
+            .as_ref()
+            .and_then(|manifest| manifest.kernel.clone())
+            .unwrap_or_else(read_kernel_release);
+        let built_at = local
+            .as_ref()
+            .and_then(|manifest| manifest.built_at.clone())
+            .unwrap_or_default();
+        let device_model = local
+            .as_ref()
+            .and_then(|manifest| manifest.device_model.clone())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| model.clone());
+        BaseStatusResponse {
+            success: true,
+            model,
+            device_model,
+            kernel,
+            built_at,
         }
     }
 
@@ -176,6 +237,8 @@ impl UpdateService {
         notes_between.sort_by(|a, b| compare_version_parts(&a.0, &b.0));
         let notes_between = notes_between.into_iter().map(|(_, item)| item).collect();
 
+        let stable_version = channel_head_version(&channels, UpdateChannel::Stable);
+        let beta_version = channel_head_version(&channels, UpdateChannel::Beta);
         let upgrade_available =
             compare_versions(&latest_version, &current_version)? == std::cmp::Ordering::Greater;
 
@@ -183,6 +246,8 @@ impl UpdateService {
             success: true,
             current_version: current_version.to_string(),
             channel,
+            stable_version: stable_version.clone(),
+            beta_version: beta_version.clone(),
             latest_version: latest_version.clone(),
             upgrade_available,
             target_version: if upgrade_available {
@@ -491,10 +556,20 @@ impl UpdateService {
 }
 
 fn current_version_for_update() -> String {
-    std::env::var("ONE_KVM_UPDATE_CURRENT_VERSION")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+
+
+fn read_local_base_manifest() -> Option<LocalBaseManifest> {
+    let text = std::fs::read_to_string("/usr/lib/one-kvm/base.json").ok()?;
+    serde_json::from_str::<LocalBaseManifest>(&text).ok()
+}
+
+fn read_kernel_release() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default()
 }
 
 fn parse_version(input: &str) -> Result<String> {
@@ -508,11 +583,31 @@ fn compare_versions(a: &str, b: &str) -> Result<std::cmp::Ordering> {
     Ok(compare_version_parts(&pa, &pb))
 }
 
-fn parse_version_parts(input: &str) -> Result<[u64; 3]> {
-    let parts: Vec<&str> = input.split('.').collect();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VersionParts {
+    core: [u64; 3],
+    is_beta: bool,
+}
+
+fn parse_version_parts(input: &str) -> Result<VersionParts> {
+    let (core, suffix) = match input.split_once('-') {
+        Some((core, suffix)) => (core, Some(suffix)),
+        None => (input, None),
+    };
+    let is_beta = match suffix {
+        None => false,
+        Some("beta") => true,
+        Some(_) => {
+            return Err(AppError::Internal(format!(
+                "Invalid version {}, expected x.x.x or x.x.x-beta",
+                input
+            )));
+        }
+    };
+    let parts: Vec<&str> = core.split('.').collect();
     if parts.len() != 3 {
         return Err(AppError::Internal(format!(
-            "Invalid version {}, expected x.x.x",
+            "Invalid version {}, expected x.x.x or x.x.x-beta",
             input
         )));
     }
@@ -520,7 +615,7 @@ fn parse_version_parts(input: &str) -> Result<[u64; 3]> {
     for (i, p) in parts.iter().enumerate() {
         if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
             return Err(AppError::Internal(format!(
-                "Invalid version {}, expected numeric x.x.x",
+                "Invalid version {}, expected numeric x.x.x or x.x.x-beta",
                 input
             )));
         }
@@ -528,7 +623,10 @@ fn parse_version_parts(input: &str) -> Result<[u64; 3]> {
             .parse::<u64>()
             .map_err(|e| AppError::Internal(format!("Invalid version component {}: {}", p, e)))?;
     }
-    Ok(out)
+    Ok(VersionParts {
+        core: out,
+        is_beta,
+    })
 }
 
 fn channel_head_version(channels: &ChannelsManifest, channel: UpdateChannel) -> String {
@@ -538,8 +636,13 @@ fn channel_head_version(channels: &ChannelsManifest, channel: UpdateChannel) -> 
     }
 }
 
-fn compare_version_parts(a: &[u64; 3], b: &[u64; 3]) -> std::cmp::Ordering {
-    a[0].cmp(&b[0]).then(a[1].cmp(&b[1])).then(a[2].cmp(&b[2]))
+fn compare_version_parts(a: &VersionParts, b: &VersionParts) -> std::cmp::Ordering {
+    a.core[0]
+        .cmp(&b.core[0])
+        .then(a.core[1].cmp(&b.core[1]))
+        .then(a.core[2].cmp(&b.core[2]))
+        // 同核心：stable（false）排在 beta（true）之后，也就是 stable 更新
+        .then(b.is_beta.cmp(&a.is_beta))
 }
 
 async fn compute_file_sha256(path: &Path) -> Result<String> {
@@ -589,7 +692,26 @@ fn current_target_triple() -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_file_sha256;
+    use super::{compare_versions, compute_file_sha256};
+
+    #[test]
+    fn version_channel_ordering() {
+        use std::cmp::Ordering;
+
+        assert_eq!(
+            compare_versions("0.2.15", "0.2.15-beta").unwrap(),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("0.2.15-beta", "0.2.15").unwrap(),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_versions("0.2.16-beta", "0.2.15").unwrap(),
+            Ordering::Greater
+        );
+        assert!(compare_versions("0.2.15-rc1", "0.2.15").is_err());
+    }
 
     #[tokio::test]
     async fn file_sha256_is_lowercase_hex() {

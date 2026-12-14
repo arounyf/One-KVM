@@ -18,6 +18,7 @@ const emit = defineEmits<{
 }>()
 const { t } = useI18n()
 const menuOpen = ref(false)
+
 function openFromMenu(action: () => void) {
   menuOpen.value = false
   window.setTimeout(action, 50)

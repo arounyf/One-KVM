@@ -1,6 +1,6 @@
 [Unit]
 Description=One-KVM IP-KVM Service
-Documentation=https://github.com/mofeng-git/One-KVM
+Documentation=https://docs.runyf.cn/kvm/
 After=network-online.target bluetooth.service
 Wants=network-online.target
 

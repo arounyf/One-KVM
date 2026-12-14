@@ -542,6 +542,16 @@ impl VideoStreamManager {
                 }
 
                 self.sync_webrtc_capture_source("before start").await;
+
+                if crate::video::loopout::enabled() {
+                    if let Err(error) = self
+                        .webrtc_streamer
+                        .ensure_video_pipeline_for_external()
+                        .await
+                    {
+                        warn!("loop-out: failed to start persistent pipeline: {}", error);
+                    }
+                }
             }
         }
 

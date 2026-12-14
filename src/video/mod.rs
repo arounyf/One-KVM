@@ -7,6 +7,8 @@ pub mod codec;
 pub mod codec_constraints;
 pub mod device;
 pub mod format;
+pub mod edid;
+pub mod loopout;
 pub mod frame;
 #[cfg(feature = "desktop")]
 pub mod pipeline;

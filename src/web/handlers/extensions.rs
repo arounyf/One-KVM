@@ -135,7 +135,6 @@ pub async fn get_extension_logs(
 #[derive(Debug, Deserialize)]
 pub struct TtydConfigUpdate {
     pub enabled: Option<bool>,
-    pub shell: Option<String>,
 }
 
 #[typeshare]
@@ -197,9 +196,6 @@ pub async fn update_ttyd_config(
             let ttyd = &mut config.extensions.ttyd;
             if let Some(enabled) = req.enabled {
                 ttyd.enabled = enabled;
-            }
-            if let Some(ref shell) = req.shell {
-                ttyd.shell = shell.clone();
             }
         })
         .await?;
