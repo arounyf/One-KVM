@@ -1,0 +1,13 @@
+[Unit]
+Description=Keep local subnets on the main routing table (Tailscale accept-routes workaround)
+After=NetworkManager.service tailscaled.service
+Wants=NetworkManager.service
+ConditionPathExists=/usr/bin/tailscale
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/tailscale-lan-rule
+
+[Install]
+WantedBy=multi-user.target

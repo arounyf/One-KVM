@@ -1,0 +1,8 @@
+#!/bin/sh
+# Rebuild local-subnet policy rules when an interface address changes.
+IFACE=$1
+ACTION=$2
+case "$ACTION" in
+  up|down|dhcp4-change) [ -x /usr/local/sbin/tailscale-lan-rule ] && ( /usr/local/sbin/tailscale-lan-rule >/dev/null 2>&1 & ) ;;
+esac
+exit 0

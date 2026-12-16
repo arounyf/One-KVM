@@ -18,7 +18,7 @@ import os
 import sys
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-ROOT = ARGS[0] if ARGS else "/root/one-kvm"
+ROOT = ARGS[0] if ARGS else "/root/Repositories/opensource/One-KVM"
 
 
 def patch(rel, pairs, marker):
@@ -124,7 +124,7 @@ fn audio_packet(seq: u64, pts_us: i64, duration_ms: u32, data: &[u8]) -> Vec<u8>
     loop {""",
         """    let fallback_origin = AtomicI64::new(0);
     // (seq, absolute pts_us, frame) 保留最近若干帧用于 NACK 重传
-    let mut retained: VecDeque<(u32, i64, EncodedVideoFrame)> = VecDeque::new();
+    let mut retained: VecDeque<(u32, i64, Arc<EncodedVideoFrame>)> = VecDeque::new();
 
     loop {""",
     ),

@@ -4,7 +4,7 @@
 """
 import os, sys
 ARGS=[a for a in sys.argv[1:] if not a.startswith("--")]
-ROOT=ARGS[0] if ARGS else "/root/one-kvm"
+ROOT=ARGS[0] if ARGS else "/root/Repositories/opensource/One-KVM"
 path=os.path.join(ROOT,"web/src/composables/useWebRTC.ts")
 s=open(path,encoding="utf-8").read()
 if "forceRelay" in s:

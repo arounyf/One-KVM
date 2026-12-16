@@ -7,7 +7,7 @@
 #   不给版本号时自动生成：<Cargo 版本>+custom<月日时分>
 set -euo pipefail
 
-ROOT="${ONE_KVM_ROOT:-/root/one-kvm}"
+ROOT="${ONE_KVM_ROOT:-/root/Repositories/opensource/One-KVM}"
 cd "$ROOT"
 
 CARGO_VERSION=$(grep -m1 '^version =' Cargo.toml | cut -d'"' -f2)

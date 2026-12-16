@@ -14,7 +14,7 @@ import os
 import sys
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-ROOT = ARGS[0] if ARGS else "/root/one-kvm"
+ROOT = ARGS[0] if ARGS else "/root/Repositories/opensource/One-KVM"
 
 
 def patch(rel, pairs, marker):
@@ -72,8 +72,8 @@ patch("src/webrtc/universal_session.rs", [
         """        for turn in &config.webrtc.turn_servers {
             ice_servers.push(RTCIceServer {
                 urls: turn.urls.clone(),
-                username: Some(turn.username.clone()),
-                credential: Some(turn.credential.clone()),
+                username: turn.username.clone(),
+                credential: turn.credential.clone(),
                 ..Default::default()
             });
             info!("Using TURN server: {:?}", turn.urls);

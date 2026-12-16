@@ -7,7 +7,7 @@
 import os
 import sys
 
-ROOT = next((a for a in sys.argv[1:] if not a.startswith("--")), "/root/one-kvm")
+ROOT = next((a for a in sys.argv[1:] if not a.startswith("--")), "/root/Repositories/opensource/One-KVM")
 
 
 def patch(rel, pairs, marker):

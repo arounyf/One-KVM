@@ -17,7 +17,7 @@ import os
 import sys
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-ROOT = ARGS[0] if ARGS else "/root/one-kvm"
+ROOT = ARGS[0] if ARGS else "/root/Repositories/opensource/One-KVM"
 
 
 def patch(rel, pairs, marker):
@@ -327,6 +327,17 @@ patch("web/src/composables/useH264Direct.ts", [
       if (entry.pts > 0 && entry.pts <= lastDecodedPts) {""",
     ),
 ], marker="MSG_FEC")
+
+# 旧的 send/reenter 函数也调用 video_header，补上 frame_len 参数
+_path = os.path.join(ROOT, "src/web/wt_video.rs")
+_s = open(_path, encoding="utf-8").read()
+_s = _s.replace(
+    "video_header(seq, index as u16, total as u16, key, pts_us)",
+    "video_header(seq, index as u16, total as u16, key, pts_us, data.len() as u32)",
+)
+open(_path, "w", encoding="utf-8", newline="
+").write(_s)
+print("legacy video_header calls fixed")
 
 print("直连 FEC（XOR 单丢恢复）补丁完成")
 print("记得：cd web && npm run build；run-docker-build.sh；package-custom-deb.sh")

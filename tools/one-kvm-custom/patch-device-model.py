@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 
-ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else "/root/one-kvm")
+ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else "/root/Repositories/opensource/One-KVM")
 
 
 def patch(rel, pairs, marker):

@@ -15,14 +15,14 @@
 3. 前端控制台每秒轮询一次状态，显示服务端采集 fps（实际帧率），
    非 MJPEG 模式额外显示"编码帧率"（原有 fps）。
 
-用法（构建机 6.12 的 /root/one-kvm）：
+用法（构建机 6.12 的 /root/Repositories/opensource/One-KVM）：
     python3 tools/one-kvm-custom/patch-capture-fps.py [仓库根目录]
 """
 import os
 import sys
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-ROOT = ARGS[0] if ARGS else "/root/one-kvm"
+ROOT = ARGS[0] if ARGS else "/root/Repositories/opensource/One-KVM"
 
 
 def patch(rel, pairs, marker):

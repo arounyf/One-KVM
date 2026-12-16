@@ -19,7 +19,7 @@ import os
 import sys
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-ROOT = ARGS[0] if ARGS else "/root/one-kvm"
+ROOT = ARGS[0] if ARGS else "/root/Repositories/opensource/One-KVM"
 
 
 def patch(rel, pairs, marker):
@@ -54,7 +54,8 @@ patch("src/web/wt_video.rs", [
                 retained.push_back((seq, pts_us, frame.clone()));""",
         """                if key {
                     // IDR 走 QUIC 可靠流：丢包由 QUIC 自动重传，避免 datagram 缺片
-                    if let Ok(mut stream) = connection.open_uni().await {
+                    if let Ok(opening) = connection.open_uni().await {
+                        if let Ok(mut stream) = opening.await {
                         let mut header = Vec::with_capacity(17);
                         header.push(MSG_KEYFRAME);
                         header.extend_from_slice(&seq.to_be_bytes());
@@ -64,6 +65,7 @@ patch("src/web/wt_video.rs", [
                             && stream.write_all(data).await.is_ok()
                         {
                             let _ = stream.finish().await;
+                        }
                         }
                     }
                     continue;

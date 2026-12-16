@@ -1,5 +1,11 @@
 # one-kvm 定制版重建（2026-11-25）
 
+> **权威源码/补丁/构建目录 = 本仓库 `/root/Repositories/opensource/One-KVM`**（构建机 test-612 同路径）。
+> 分支 `custom/v261101`；所有定制补丁脚本统一放在 `tools/one-kvm-custom/`，不再保留根目录散落副本。
+> 由 `/root/a7z/one-kvm-clean` 迁移而来，基线提交 `ab8cf21`，含 http_redirect / RTP-Info 等全部定制。
+> 打包脚本：`/root/Repositories/opensource/One-KVM/tools/package-custom-deb.sh`，`ONE_KVM_ROOT` 默认指向仓库根目录。
+
+
 原来的定制源码（6.12 `/root/One-KVM` 分支 `perf/yuyv-csc`）在 11-21 清理磁盘时被删，
 无快照、无远端，二进制已 strip，**源码不可恢复**。这里记录从上游重建的过程，只保留
 用户明确要求的两项定制：
@@ -7,6 +13,7 @@
 | 功能 | 状态 |
 |---|---|
 | **帧率修复**（0.2.9 帧率减半 / 1080p60 跑不满） | ✅ 已重建 |
+| **实时帧率显示**（采集层计数，所有采集卡通用） | ✅ 2026-12-02：在 V4L2 出队处统计 `capture_fps`（共享管线 + RKMPP DMA 管线），`/api/stream/status` 下发；控制台每秒轮询，实际帧率显示采集值，非 MJPEG 模式另显示「编码帧率」。不再依赖浏览器 `getStats`，也不需要跳过重复帧。6.61 实测 1080p60：`capture_fps` 60.1~60.7，UI 显示 60.22fps |
 | **重新登录提示**（会话被挤掉/过期时弹框） | ✅ 已重建 |
 | **OTG 虚拟网卡置顶**（Windows 报「代码 10」） | ✅ 已进源码（原来只有部署脚本里的补丁） |
 | **NCM 识别不出来**（Windows 未知设备） | ✅ 补 WINNCM 描述符 + **按模式错开 idProduct**（Windows usbflags 缓存，见下） |
@@ -14,6 +21,11 @@
 | **OTG 网卡「速度 0 bps」**（Windows） | ✅ bind 后立刻 `ip link set up`，赶在主机查询之前出 carrier |
 | **控制台大黑边**（没画面时一块黑底 / 刷新黑框跳动） | ✅ 已重建（10-31 前端原件） |
 | **「连接失败」全屏黑蒙版**（没画面时一块大黑框） | ✅ 去掉 `bg-black/85`，改 slate 透明风格（与加载面板一致） |
+| **去掉 TURN 中继**（用户已打通网络仍被中继，流量巨大） | ✅ 2026-12-02：后端 `/webrtc/ice-servers` 不再下发 TURN、设备侧 PeerConnection 忽略 TURN；设置页删除 TURN 输入框；前端把 `10/8`、`172.16/12`、`192.168/16`、`100.64/10`（Tailscale 等）、`169.254`、`.local` 一律识别为直连场景（host 候选）。**2026-12-02 已在 6.61 实机验证**：局域网访问时前端日志 `private/overlay host -> host candidates only`，WebRTC `connecting -> connected`，`/api/webrtc/status` 会话 connected；接口仍返回 STUN 但前端对私有地址直接忽略（`custom12020526`） |
+| **TURN 恢复为用户可配（默认不预装）** | ✅ 2026-12-03：设置页恢复 TURN 服务器/用户名/密码；`/api/webrtc/ice-servers` 与设备侧 PeerConnection 按配置使用 TURN。部署脚本里的默认 `turn:runyf.cn:3479` 已清空；用户有能力可自行搭建填写。 |
+| **WebRTC host-only 独立选项**（2026-12-03 最终语义） | 新增第四种传输 `host`：不请求 STUN/TURN、不生成 TURN 候选、丢 `.local` 候选，只走 host 直连。**原生 WebRTC 恢复自己的默认行为**：不再识别 192.168/10/172.16/100.64 等网段，始终按配置使用 STUN/TURN；想避免中继就选 host-only 或清空 TURN。`auto` 等同于原生 WebRTC。标签统一英文：`WebRTC host-only` / `Direct H.264`。补丁：`patch-webrtc-host-mode.py` → `patch-webrtc-host-mode2.py` → `patch-host-mode-semantics.py`。实测 6.68（100.64.0.106）：原生模式日志 `ICE servers loaded from API: 1`，host 模式日志 `host-only mode: no STUN/TURN`，两者都 `connecting -> connected`、1080p 出画；`auto` 与原生一致。 |
+| **H.264 直连（WebSocket + WebCodecs）** | ✅ 2026-12-02：新增 `/api/ws/video`，把共享编码管线的 H.264 Annex-B 帧直接推给浏览器，前端 `VideoDecoder` 解码到 canvas。私有/overlay 地址自动走直连（不建 WebRTC），解码失败自动回落 WebRTC；HID 自动走 WebSocket 回退通道。**6.61 实测**：Edge 下 1920×1080 出画面，键鼠正常（目标机测试页计数 1 次）。文件：`src/web/video_ws.rs`、`web/src/composables/useH264Direct.ts`、ConsoleView 集成。**音频**复用 `/api/ws/audio`（Opus，`unifiedAudio.switchMode('ws')`），直连模式下播放正常；顶部状态条 fps 回填为解码实际帧率，详情里显示 Bitrate；解码队列阈值 3 帧（约 50ms@60fps）。**2026-12-02 二次修复**：直连时 `getActiveVideoElement()` 改为返回 canvas（原来返回隐藏的 `<video>`，宽高为 0，导致绝对鼠标坐标算不出来、鼠标不动），实测目标机坐标随浏览器移动；视频配置面板拆成「视频模式（MJPEG / WebRTC / 直连 H.264）+ 编码器（H.264/H.265…）」。**WebTransport（QUIC）**：新增 `src/web/wt_video.rs`，udp :443 起 wtransport 端点，自签 ECDSA P-256 证书（2 周有效），浏览器用 `serverCertificateHashes` 校验（无需装 CA）；`/api/transport/cert-hash` 返回证书哈希、`/api/transport/wt-token` 签发一次性 token；视频帧按 1100 字节分片走 datagram，客户端重组后交给同一个 WebCodecs 解码器；WebTransport 失败自动回退 WebSocket。6.61 实测 Edge：会话 `webtransport: session 0 streaming`，1080p 59.8fps。**2026-12-03 修复直连无声音**：连接成功后原来无条件 `switchMode('webrtc')`，会把刚建立的 `/api/ws/audio` 立刻断开；现在直连分支保持 ws 音频。另外 `useAudioPlayer.connect()` 不再 `await resume()`（无手势时会一直 pending，导致 WS 建不起来）。6.68 实测：音频 WS 持续连接、约 50 包/秒，点击音量后 AudioContext 为 running |
+| **编码器目录全量展示** | ✅ 2026-12-02：`/api/stream/codecs` 的 `backends` 改为静态目录（VAAPI/NVENC/QSV/AMF/RKMPP/V4L2 M2M/Allwinner VE/Software）并带 `available` 标记；前端「编码器」下拉按 编码器×后端 全量列出，不可用的置灰并标注「当前平台不可用」；选中可用项会同时切换后端（`config.stream.encoder`）。v4l2m2m 探测改为**默认开启**（`ONE_KVM_V4L2M2M_ALLOW=0` 才关闭），不再需要环境变量。**2026-12-02 再调整**：后端目录按 CPU 架构过滤（aarch64 → RKMPP/V4L2 M2M/Allwinner VE/Software；x86 → VAAPI/NVENC/QSV/AMF/Software），不再在 ARM 上出现 x86 后端；**首页**视频配置的编码器下拉只列当前可用的组合，**设置页**展示架构相关的完整后端（含暂不可用）。**2026-12-02 简化**：首页编码器列表改为跟随设置页选定的后端——设置 `auto` 时按编码器各列一条（不再每条带「自动」徽标），设置具体后端（如 RKMPP）时只列该后端支持的编码器并显示后端徽标；不可用项不再列出。实测：设置 RKMPP 时首页仅剩 `H.264 / WebRTC RKMPP`。切到 **MJPEG 模式时隐藏「编码器」下拉**（实测 MJPEG 下页面不再出现「编码器」，切回直连/WebRTC 恢复）。**音频通道切换修复**：离开 WebRTC 音频模式时强制静音 `<video>` 元素（原来只断开 WS，旧 WebRTC 音频继续播放，导致两路声音叠加）；`setVolume`/`setMuted`/`setWebRTCElement` 也只在 WebRTC 模式下允许解除静音。 |
 | **HTTP→HTTPS 跳转**（开了 HTTPS 后 http 端口打不开） | ✅ 已做：新增 `web.http_redirect` 开关（默认开），http 端口 301 到 https |
 | **默认 80/443 + 默认开 HTTPS**（开箱即用） | ✅ 已做：新装即 `https://IP`，http 自动跳转 |
 | **视频配置帧率下拉框空** | ✅ 已修（异步加载竞态 + 当前值不在列表里时也显示） |
@@ -45,8 +57,12 @@ docker build -f build/cross/Dockerfile.arm64 \
   --build-arg CHINAMIRRO=1 --build-arg GH_PROXY=https://ghfast.top/ \
   -t cross-custom-one-kvm:aarch64-unknown-linux-gnu-17a5a .
 
-# 5. 编译（build-manual.sh 里带全部交叉编译环境变量）
-bash /root/build-manual.sh
+# 5. 编译（run-docker-build.sh 用现成的 cross 镜像，带 rkmpp feature）
+bash run-docker-build.sh
+# 旧文档里的 /root/build-manual.sh 已随清理删除；等价命令：
+# docker run --rm -v /root/Repositories/opensource/One-KVM:/project -v /root/.cargo:/root/.cargo -w /project \
+#   cross-custom-one-kvm:aarch64-unknown-linux-gnu-17a5a \
+#   bash -lc "cargo build --release --target aarch64-unknown-linux-gnu --features rkmpp"
 
 # 6. 打 deb（注入 build-info.txt + skip-static 兜底 drop-in）
 bash /root/package-custom-deb.sh
@@ -70,6 +86,19 @@ bash /root/package-custom-deb.sh
   单纯未登录不弹（否则登录页被误判）。
 - `web/src/App.vue`：遮罩对话框（标题 + 说明 + 「重新登录」按钮）。
 - `web/src/views/LoginView.vue`：登录成功后收起。
+
+**2026-12-02 修复**（`patch-session-notify.py`）：
+
+- 轮询原来把**任何 401** 都当会话结束，冷启动/未登录/主动退出也会弹框；
+  现在用 sessionStorage 标记「本标签页建立过有效会话」，只有 200 → 401 才算。
+- 弹窗保持原来的全屏对话框（用户要求不要改样式）；提示一次后清掉标记，
+  **按 F5 刷新后不再弹**，落到登录页直接输账号密码即可。
+- 单纯未登录静默跳登录页。路由守卫、登录/退出统一维护该标记。
+- 点弹窗里的「重新登录」跳到登录页后，路由守卫原先会按过期的 `authStore.isAuthenticated`
+  重新打“有效会话”标记，导致登录页又弹一次；现在标记只由登录成功、`auth/check` 200、
+  退出登录这三种真实事件维护。
+- 6.61 实测：冷启动无弹窗；被挤掉时弹窗出现；F5 后弹窗消失并跳登录页；
+  点「重新登录」进登录页不再弹；输账号密码后正常进入控制台。
 - i18n 中英文案。
 
 `web/` 下三个文件是 2026-11-20 从定制版设备/构建机取回的**原始文件**，不是重写版。
@@ -109,6 +138,28 @@ UAC → HID×4 → RNDIS 建，Windows 把它挂到 **MI_04**，`usb80236.sys` �
   直接返回（原来会把 fps 清成 `null`，就是面板刚打开时设备列表还没加载完的那一下），
   并加 `watch([availableResolutions, availableFps])` 在列表到达后重新校验
 - `VideoInputFields.vue`：下拉选项里补上「当前帧率」，设备没上报也能显示真实值
+
+### patch-capture-fps.py
+
+**采集层实时帧率（2026-12-02）**。原来的「实际帧率」三种模式口径不同：
+WebRTC 取浏览器 `getStats().framesPerSecond`（1 秒平滑 + 1~2 秒延迟），
+MJPEG 取客户端发送统计，直连 H.264 取客户端解码统计，都不是采集卡真实帧率。
+旧定制版靠 `ONE_KVM_SKIP_STATIC` 跳过重复帧让数字"变实时"，但要在采集线程扫帧，
+4K 下 RK3588 会卡，稀疏采样还会漏掉小光标变化。
+
+改法：
+
+- `src/video/pipeline/shared.rs` / `dmabuf.rs`：在 V4L2 出队处计数，
+  `SharedVideoPipelineStats` 增加 `capture_fps`。Linux 下 USB UVC、CSI、MIPI
+  都走同一个 `capture/linux.rs`，所以这个入口天生覆盖所有采集卡，与编码器/SoC 无关
+- `src/video/streamer.rs` / `stream_manager.rs`：`StreamerStats` 增加 `capture_fps`，
+  `/api/stream/status` 一并返回（MJPEG 模式下采集即输出）
+- 前端 `ConsoleView.vue`：每秒轮询一次 `/api/stream/status`，
+  「实际帧率」显示 `capture_fps`，非 MJPEG 模式额外显示「编码帧率」；
+  设备信息事件更新时保留这两个值
+
+不做静态跳过的原因：H.264 对静止画面本来就输出很短的 P 帧，跳过省下的带宽/CPU
+有限；是否需要要按静态画面下的 `encoded_bytes/s` 和 CPU 实测决定。
 
 ### patch-otg-ncm-osdesc.py / patch-otg-ecm-iad.py / patch-otg-net-early-up.py
 
@@ -284,6 +335,43 @@ grep osusb $T/trace | sed -E 's/.*osusb: //' | sort | uniq -c | sort -rn
 > 现场应急（不重刷）：`reg delete "HKLM\SYSTEM\CurrentControlSet\Control\usbflags\1D6B01040100" /f`
 > 然后拔插一次 USB。
 
+## 直连 H.264 弱网优化（2026-12-03，6.68 实机）
+
+补丁链：`patch-direct-av.py`（后端同会话音视频）→ `patch-direct-av-web.py`（前端）→
+`patch-direct-loss.py` → `patch-direct-loss-tune.py` → `patch-direct-abr.py` →
+`patch-direct-abr2.py` → `patch-direct-recovery.py` → `patch-direct-jitter.py` →
+`patch-direct-netfix.py` → `patch-direct-netfix2.py` → `patch-direct-keyframe-async.py`
+（`patch-direct-debug.py` 是诊断点）。
+
+已完成：
+
+- 音频 Opus 并入同一个 WebTransport 会话；视频/音频共用进程时钟与 PTS
+- 客户端 WebCodecs 解码 + 动态抖动缓冲（基础 60ms，弱网自动升到 150ms）
+- 视频分片 NACK 重传（4 次、重传双份）；关键帧走 QUIC 可靠流，
+  丢包时同时走 datagram 双份，异步 task 发送避免阻塞 P 帧
+- 音频 datagram 三份去重；ABR 以 NACK 频率/超时为信号，300kbps~4000kbps 自适应
+- `window.__h264DirectDebug()` 可查目标码率、NACK 数、丢帧数、当前抖动缓冲
+
+实测（浏览器端解码/绘制计数）：
+
+| 场景 | 结果 |
+|---|---|
+| 无丢包 | 目标 4000kbps，16 秒解码 980 帧 / 绘制 980 帧，缓冲 **0ms**（直接绘制），最大帧间隔 40ms |
+| 10% UDP 丢包（15s，214 包/422KB 被丢） | ~50-58fps，NACK 1 次，无丢帧 |
+| 20% UDP 丢包（15s，405 包/892KB 被丢） | ~60fps，NACK 12~16 次，0 丢帧，自适应缓冲升到 ~90ms |
+
+关键改动（`patch-direct-pacing.py` / `patch-direct-pacing2.py` / `patch-direct-fec.py`）：
+
+- **发送端 pacing**：视频 datagram 进队列，按 ABR 码率 2ms 一档匀速发送（1.25 倍余量），
+  NACK 重传插队；关键帧只走可靠流，避免大 IDR 突发挤死 P 帧
+- **XOR FEC**：P 帧每 4 个分片加 1 个校验片，客户端本地恢复单丢片；
+  ≤3 片的短帧改为双份发送
+- 新会话开始把编码码率恢复到预设上限（ABR 下调不会残留到下一次会话）
+
+结论：在本项目的静态/低动态 KVM 场景下，直连在 20% UDP 丢包内已能保持流畅，
+与 WebRTC 的弱网表现基本相当；高动态画面（大 P 帧）下 FEC 的恢复上限仍是
+每组 1 片，20% 以上丢包需继续验证。
+
 ## 验证结果（2026-11-25，6.15 实机）
 
 `one-kvm_0.2.9+custom11250633_arm64.deb`（commit `d6532326`）：
@@ -299,6 +387,84 @@ grep osusb $T/trace | sed -E 's/.*osusb: //' | sort | uniq -c | sort -rn
 
 > 备注：新二进制里 `ONE_KVM_SKIP_STATIC` / `ONE_KVM_SKIP_ROWS` 已经不存在（部署脚本和 deb 里的
 > drop-in 仍会设置，属于无害无效变量）。静态画面不再跳帧，实测 CPU 也只有 9.3%，不需要它了。
+
+## 直连 H.264 绿屏修复（2026-12-03，RK3588 实测）
+
+`100.64.0.126`（AIoT-3588A）稳定复现：WebTransport 直连绿屏，WebSocket 正常。
+
+根因：
+
+1. 关键帧走 QUIC 可靠流，200KB 左右，通常晚于若干 datagram P 帧到达；
+   客户端原来 `key && pts <= lastDecodedPts && !needKeyframe` 会把迟到关键帧丢掉。
+2. datagram 不保证整帧到达，实测 10 秒数次 35~51ms 的 PTS 缺口（整帧丢失）；
+   客户端只 NACK 分片，不检测整帧缺口，H.264 参考链断裂。
+3. 丢帧后绿屏，后续关键帧又因迟到被丢 → 一直绿。
+
+修复补丁链（按顺序）：
+
+`patch-direct-green.py`（接受迟到关键帧 + PTS 缺口检测）→
+`patch-direct-green-tune.py`（关键帧后 3 帧内不判缺口，避免关键帧风暴）→
+`patch-direct-green-noreset.py`（去掉 `decoder.reset()`，部分硬件解码器 reset 后不出帧）→
+`patch-direct-green-seq.py`（改用帧序号判断整帧丢失；断链后重建解码器实例）→
+`patch-direct-green-buffer.py`（缓冲 P 帧，关键帧到达后按 seq 补齐）→
+`patch-direct-green-replay.py`（补解期间跳过 `decodeQueueSize` 限流，避免启动卡 1~2 秒）。
+
+尤其是最后两版：软件解码器能自行恢复，**必须用 headed Edge（GPU）验证**。
+硬件解码器丢失一个 P 帧后会一直输出绿色 NV12，直接喂 IDR 也不恢复，
+必须关闭旧实例、重建新解码器。连接初期 P 帧先于关键帧到达时，
+还要把 P 帧缓冲下来，等关键帧到了再按序补解，否则首帧仍然绿。
+
+实测（headed Edge + GPU，100.64.0.126，`0.2.9+custom12031222`）：
+三轮 10 秒均 0 绿帧，首帧约 0.8~1.15 秒出现，最大帧间隔 45~172ms；
+不再出现“先出画面再卡 1~2 秒”；WebSocket 正常。
+
+## 直连 H.264 音频（2026-12-03）
+
+卡顿原因有两层：
+
+1. 页面进直连时先连了 `/api/ws/audio`；WT 音频到达后只阻止“以后”重连，
+   没有断开已连上的 WS，两路 Opus 同时调度（12 秒起了 1137 个 BufferSource，约 95/秒）。
+2. 即使断开 WS，WT datagram 音频丢包后没有 PLC/重传，仍有 14 次/12 秒的异常间隔。
+
+实测（12 秒 BufferSource 调度）：
+
+| 路径 | 源数量 | 异常间隔 |
+|---|---|---|
+| WT 音频 | 558 | 14 次（-9ms~121ms） |
+| WS 音频 | 560 | 0 次，全部 20.0ms |
+| WT 视频 + WS 音频 | 563 | 2 次（启动 41ms、偶发 49ms） |
+
+处理（`patch-direct-audio-dual.py` → `patch-direct-audio-ws.py`）：
+
+- WT 音频激活时立刻断开 WS，避免双路
+- 默认忽略 WT 音频包，走 `/api/ws/audio`；
+  需要对比时 `localStorage.h264WtAudio=1`
+
+版本：`0.2.9+custom12031207`。
+
+## 码率预设实时生效（2026-12-03）
+
+首页「码率」三个按钮（速度优先/均衡/质量优先）之前基本是残废状态：
+
+- 前端 `selectedBitratePreset` 固定为 Balanced，不读已保存配置
+- 后端改预设会停管线 + 重连所有会话
+- Direct H.264 的 WT 会话只在建立时读一次 max bitrate
+
+修复（`patch-bitrate-preset-live.py`）：
+
+- 后端直接对运行中的共享管线下发 SetBitrate，不重启/断流
+- WT 会话每秒轮询配置码率，变化时下发 `maxbitrate` 控制
+- 前端从 configStore 同步；按钮显示 1/4/8 Mbps；失败弹 toast
+
+实测（6.62，YUYV 1080p60，`0.2.9+custom12031324`）：
+
+| 模式 | 速度优先 | 均衡 | 质量优先 | 帧率 |
+|---|---|---|---|---|
+| WebRTC | ~1.0 Mbps | ~3.5 Mbps | ~3.1 Mbps | 60fps，无重连 |
+| Direct H.264 | ~1.0 Mbps | ~3.2 Mbps | ~2.2 Mbps | 59.7fps，无重连 |
+
+预设只改码率上限和 GOP；编码器仍是 VBR + Quality_Low，
+静态画面下 Quality 实际码率可能低于 Balanced，属于内容相关行为。
 
 ## 教训
 

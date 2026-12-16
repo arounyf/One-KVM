@@ -20,7 +20,7 @@ import os
 import sys
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-ROOT = ARGS[0] if ARGS else "/root/one-kvm"
+ROOT = ARGS[0] if ARGS else "/root/Repositories/opensource/One-KVM"
 
 
 def patch(rel, pairs, marker):
@@ -260,12 +260,13 @@ patch("src/web/wt_video.rs", [
         """                                    "nack" => {""",
         """                                    "bitrate" => {
                                         let kbps = message.kbps.clamp(256, 20000);
+                                        info!("webtransport: ABR bitrate -> {kbps} kbps");
                                         if let Err(error) = state
                                             .stream_manager
                                             .set_video_bitrate_kbps(kbps)
                                             .await
                                         {
-                                            debug!(
+                                            warn!(
                                                 "webtransport: set bitrate {kbps} failed: {error}"
                                             );
                                         }

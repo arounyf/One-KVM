@@ -13,7 +13,7 @@ import os
 import sys
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-ROOT = ARGS[0] if ARGS else "/root/one-kvm"
+ROOT = ARGS[0] if ARGS else "/root/Repositories/opensource/One-KVM"
 
 
 def write(rel, content, marker):
@@ -61,7 +61,7 @@ export function noteTimestamp(ptsMs: number, at: number = performance.now()) {
   if (!Number.isFinite(ptsMs) || ptsMs <= 0) return
   samples.push({ at, delta: at - ptsMs })
   const cutoff = at - WINDOW_MS
-  while (samples.length > 0 && samples[0].at < cutoff) samples.shift()
+  while (samples.length > 0 && samples[0]!.at < cutoff) samples.shift()
 }
 
 /** 最近窗口内的最小到达偏差 ≈ 真实时钟偏移（抵消网络/编码抖动）。 */
@@ -243,6 +243,7 @@ const MSG_CONTROL = 2""",
     let due: QueuedFrame | null = null
     while (frameQueue.length) {
       const head = frameQueue[0]
+      if (!head) break
       if (head.ptsMs + offset + DIRECT_AV_DELAY_MS <= now + 2) {
         if (due) due.frame.close()
         due = frameQueue.shift() ?? null

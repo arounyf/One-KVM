@@ -1,0 +1,21 @@
+#!/bin/sh
+# Keep local interface subnets on the main routing table.
+# Tailscale accept-routes installs peer-advertised subnets (including our own LAN)
+# into table 52 with rule 5270 before main, which steals LAN return traffic.
+# Rules 5260-5299 are reserved for local subnets and take precedence over 5270.
+set -u
+BASE=5260
+LIMIT=5299
+
+# Remove previous rules in our range.
+for p in $(seq $BASE $LIMIT); do
+    while ip rule del pref $p 2>/dev/null; do :; done
+done
+
+p=$BASE
+for net in $(ip -4 route show table main proto kernel scope link \
+             | awk '$1 ~ /^[0-9]/ && $1 !~ /^127\./ {print $1}' | sort -u); do
+    [ $p -gt $LIMIT ] && break
+    ip rule add pref $p to "$net" lookup main && echo "tailscale-lan-rule: $net -> main (pref $p)"
+    p=$((p+1))
+done

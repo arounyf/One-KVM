@@ -15,7 +15,7 @@ import os
 import sys
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-ROOT = ARGS[0] if ARGS else "/root/one-kvm"
+ROOT = ARGS[0] if ARGS else "/root/Repositories/opensource/One-KVM"
 
 
 def patch(rel, pairs, marker):
@@ -96,6 +96,13 @@ patch("web/src/composables/useH264Direct.ts", [
     (
         "import { DIRECT_AV_DELAY_MS, estimateOffsetMs, noteTimestamp, resetMediaClock } from '@/lib/mediaClock'",
         "import { estimateOffsetMs, noteTimestamp, playbackDelayMs, resetMediaClock } from '@/lib/mediaClock'",
+    ),
+    (
+        """    lossFramesWindow,
+    nackTotal,""",
+        """    lossFramesWindow,
+    nackTotal,
+    playbackDelayMs: playbackDelayMs(),""",
     ),
     (
         "      if (head.ptsMs + offset + DIRECT_AV_DELAY_MS <= now + 2) {",

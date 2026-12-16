@@ -1,6 +1,6 @@
 """一次性脚本：把已经打过的“底包版本/状态”补丁退回到干净状态。
 
-只在 /root/one-kvm（已经应用过旧版 patch-base-status.py）上跑一次；
+只在 /root/Repositories/opensource/One-KVM（已经应用过旧版 patch-base-status.py）上跑一次；
 随后运行新版 patch-base-status.py 安装“只读内核版本 + 构建日期”的实现。
 
 不做构建。
@@ -9,7 +9,7 @@ import os
 import re
 import sys
 
-ROOT = sys.argv[1] if len(sys.argv) > 1 else "/root/one-kvm"
+ROOT = sys.argv[1] if len(sys.argv) > 1 else "/root/Repositories/opensource/One-KVM"
 
 
 def read(rel):

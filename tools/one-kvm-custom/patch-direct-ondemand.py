@@ -14,7 +14,7 @@ import os
 import sys
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-ROOT = ARGS[0] if ARGS else "/root/one-kvm"
+ROOT = ARGS[0] if ARGS else "/root/Repositories/opensource/One-KVM"
 
 
 def patch(rel, pairs, marker):
@@ -70,8 +70,8 @@ patch("src/web/wt_video.rs", [
         """            _ = ticker.tick() => {
                 // 只有最近 5 秒发生过丢包才限速；否则直接排空（最低延迟）
                 let active = pacing_active.load(Ordering::Relaxed)
-                    && crate::utils::clock::elapsed_ms()
-                        - last_nack_ms.load(Ordering::Relaxed) as i64
+                    && (crate::utils::clock::elapsed_ms()
+                        - last_nack_ms.load(Ordering::Relaxed) as i64)
                         < 5000;
                 if !active {
                     pacing_active.store(false, Ordering::Relaxed);
