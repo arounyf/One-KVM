@@ -6459,11 +6459,11 @@ watch(isWindows, () => {
                   <div class="flex items-center justify-between gap-4">
                     <h3 class="text-sm font-semibold">{{ t('settings.releaseNotes') }}</h3>
                     <a
-                      href="https://github.com/arounyf/One-KVM/releases"
+                      href="https://docs.runyf.cn/kvm/download/#changelog"
                       target="_blank"
                       rel="noopener noreferrer"
                       class="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:underline"
-                      >{{ t('settingsUi.project') }}<ExternalLink class="size-3.5"
+                      >{{ t('settingsUi.changelog') }}<ExternalLink class="size-3.5"
                     /></a>
                   </div>
                   <p v-if="updateLoading" class="text-sm text-muted-foreground">
