@@ -34,7 +34,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const configStore = useConfigStore()
 
-const DEFAULT_MOUSE_MOVE_SEND_INTERVAL_MS = 16
+const DEFAULT_MOUSE_MOVE_SEND_INTERVAL_MS = 8
 
 function clampMouseMoveSendIntervalMs(ms: number): number {
   if (!Number.isFinite(ms)) return DEFAULT_MOUSE_MOVE_SEND_INTERVAL_MS

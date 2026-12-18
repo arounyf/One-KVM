@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::thread;
@@ -14,9 +15,12 @@ use crate::error::{AppError, Result};
 
 const BRIDGE_IF: &str = "okvm-br0";
 const PROFILE_PREFIX: &str = "one-kvm-otg";
-const JOURNAL_PATH: &str = "/run/one-kvm/otg-network-bridge.json";
+const JOURNAL_PATH: &str = "/etc/one-kvm/otg-network-bridge.json";
+const LEGACY_JOURNAL_PATH: &str = "/run/one-kvm/otg-network-bridge.json";
 const JOURNAL_VERSION: u8 = 2;
 const NETWORK_MANAGER_DEVICE_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+const UPLINK_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+const UPLINK_RESTORE_TIMEOUT: Duration = Duration::from_secs(15);
 const DHCP_IDENTITY_PROPERTIES: &[&str] = &[
     "ipv4.dhcp-client-id",
     "ipv4.dhcp-iaid",
@@ -127,8 +131,7 @@ impl NetworkBridgeRuntime {
         ensure_command("nmcli")?;
         ensure_command("ip")?;
 
-        let interfaces = list_network_interfaces()?;
-        let selected = select_bridge_candidate(&interfaces, requested)?;
+        let selected = wait_for_network_manager_bridge_candidate(requested)?;
 
         prepare_device_for_network_manager(usb_interface, "ethernet")?;
 
@@ -147,21 +150,23 @@ impl NetworkBridgeRuntime {
         }
 
         reset_bridge_interface()?;
-        let original_connection_uuid = active_connection_uuid(uplink)?;
-        let ipv4_method = connection_value(&original_connection_uuid, "ipv4.method")?;
+        let original_active_uuid = active_connection_uuid(uplink)?;
+        let original_connection_uuid =
+            ensure_persistent_uplink_connection(uplink, &original_active_uuid)?;
+        let ipv4_method = connection_value(&original_active_uuid, "ipv4.method")?;
         if !matches!(ipv4_method.as_str(), "auto" | "manual") {
             return Err(AppError::BadRequest(format!(
                 "Connection {original_connection} uses unsupported ipv4.method={ipv4_method}"
             )));
         }
-        let ipv6_method = connection_value(&original_connection_uuid, "ipv6.method")?;
+        let ipv6_method = connection_value(&original_active_uuid, "ipv6.method")?;
         if !matches!(ipv6_method.as_str(), "auto" | "disabled" | "ignore") {
             return Err(AppError::BadRequest(format!(
                 "Connection {original_connection} uses unsupported ipv6.method={ipv6_method}"
             )));
         }
-        let ipv4_metric = connection_value(&original_connection_uuid, "ipv4.route-metric")?;
-        let ipv6_metric = connection_value(&original_connection_uuid, "ipv6.route-metric")?;
+        let ipv4_metric = connection_value(&original_active_uuid, "ipv4.route-metric")?;
+        let ipv6_metric = connection_value(&original_active_uuid, "ipv6.route-metric")?;
         let original_had_default_route = default_route(uplink).is_some();
 
         let mac_path = Path::new("/sys/class/net").join(uplink).join("address");
@@ -198,6 +203,8 @@ impl NetworkBridgeRuntime {
                 BRIDGE_IF,
                 "con-name",
                 &profiles.bridge_name,
+                "connection.autoconnect",
+                "no",
             ])?;
             profiles.bridge_uuid = connection_value(&profiles.bridge_name, "connection.uuid")?;
             journal.bridge_profile_uuid = Some(profiles.bridge_uuid.clone());
@@ -218,7 +225,7 @@ impl NetworkBridgeRuntime {
                 "no",
             ])?;
             configure_ipv4_profile(
-                &original_connection_uuid,
+                &original_active_uuid,
                 &profiles.bridge_uuid,
                 &ipv4_method,
             )?;
@@ -281,7 +288,7 @@ impl NetworkBridgeRuntime {
         }
 
         let result = (|| {
-            run_nmcli(&["connection", "down", "uuid", &original_connection_uuid])?;
+            run_nmcli(&["connection", "down", "uuid", &original_active_uuid])?;
             activate_connection(
                 "bridge",
                 &profiles.bridge_name,
@@ -332,6 +339,7 @@ impl NetworkBridgeRuntime {
                     }
                 }
             }
+            ensure_avahi_bridge_interface();
             Ok(address)
         })();
 
@@ -353,26 +361,11 @@ impl NetworkBridgeRuntime {
 
     pub fn recover_stale_transaction() -> Result<()> {
         netifd_bridge::recover()?;
-        let value = match fs::read_to_string(JOURNAL_PATH) {
-            Ok(value) => value,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => {
-                return Err(AppError::Internal(format!(
-                    "Failed to read OTG network recovery journal: {error}"
-                )))
-            }
-        };
-        ensure_command("nmcli")?;
-        match serde_json::from_str::<BridgeJournal>(&value) {
-            Ok(journal) if journal.version == JOURNAL_VERSION => restore_from_journal(&journal),
-            Ok(journal) => Err(AppError::Config(format!(
-                "Unsupported OTG network recovery journal version {}",
-                journal.version
-            ))),
-            Err(error) => Err(AppError::Config(format!(
-                "Invalid OTG network recovery journal: {error}"
-            ))),
+        if let Some(journal) = read_journal()? {
+            ensure_command("nmcli")?;
+            return restore_from_journal(&journal);
         }
+        recover_unjournaled_network_manager()
     }
 }
 
@@ -604,14 +597,7 @@ fn restore_from_journal(journal: &BridgeJournal) -> Result<()> {
             ));
         }
         if let Some(ref original_uuid) = journal.original_connection_uuid {
-            if let Err(error) = run_nmcli(&[
-                "connection",
-                "up",
-                "uuid",
-                original_uuid,
-                "ifname",
-                &journal.uplink,
-            ]) {
+            if let Err(error) = restore_original_connection(journal, original_uuid) {
                 errors.push(format!(
                     "failed to restore original profile {original_uuid}: {error}"
                 ));
@@ -623,12 +609,114 @@ fn restore_from_journal(journal: &BridgeJournal) -> Result<()> {
         return Err(AppError::Config(errors.join("; ")));
     }
 
-    match fs::remove_file(JOURNAL_PATH) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(AppError::Internal(format!(
-            "Failed to remove OTG network recovery journal: {error}"
-        ))),
+    remove_journal_files()
+}
+
+const AVAHI_CONFIG_PATH: &str = "/etc/avahi/avahi-daemon.conf";
+
+fn ensure_avahi_allow_interface(text: &str, interface: &str) -> (String, bool) {
+    let mut changed = false;
+    let mut in_server = false;
+    let mut output = String::with_capacity(text.len() + interface.len() + 2);
+
+    for line in text.split_inclusive('\n') {
+        let (body, ending) = if let Some(body) = line.strip_suffix("\r\n") {
+            (body, "\r\n")
+        } else if let Some(body) = line.strip_suffix('\n') {
+            (body, "\n")
+        } else {
+            (line, "")
+        };
+        let trimmed = body.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_server = trimmed[1..trimmed.len() - 1]
+                .trim()
+                .eq_ignore_ascii_case("server");
+            output.push_str(line);
+            continue;
+        }
+        if in_server && !trimmed.is_empty() && !trimmed.starts_with('#') {
+            if let Some(eq_pos) = body.find('=') {
+                let key = body[..eq_pos].trim();
+                if key.eq_ignore_ascii_case("allow-interfaces") {
+                    let raw_value = &body[eq_pos + 1..];
+                    let (value_part, comment_part) = match raw_value.find('#') {
+                        Some(index) => (&raw_value[..index], &raw_value[index..]),
+                        None => (raw_value, ""),
+                    };
+                    let parts = value_part
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>();
+                    if !parts.iter().any(|part| *part == interface) {
+                        let mut updated = parts.clone();
+                        updated.push(interface);
+                        output.push_str(&body[..=eq_pos]);
+                        output.push_str(&updated.join(","));
+                        if !comment_part.is_empty() {
+                            output.push_str(" ");
+                            output.push_str(comment_part.trim_end());
+                        }
+                        output.push_str(ending);
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+        }
+        output.push_str(line);
+    }
+    (output, changed)
+}
+
+fn avahi_daemon_active() -> bool {
+    Command::new("systemctl")
+        .args(["is-active", "--quiet", "avahi-daemon"])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn ensure_avahi_bridge_interface() {
+    let path = Path::new(AVAHI_CONFIG_PATH);
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let (updated, changed) = ensure_avahi_allow_interface(&text, BRIDGE_IF);
+    if !changed {
+        return;
+    }
+    let metadata = fs::metadata(path).ok();
+    let temporary = path.with_extension("conf.one-kvm.tmp");
+    if let Err(error) = fs::write(&temporary, updated) {
+        tracing::warn!(
+            "Failed to write updated avahi config {}: {}",
+            temporary.display(),
+            error
+        );
+        return;
+    }
+    if let Some(metadata) = metadata {
+        let _ = fs::set_permissions(&temporary, metadata.permissions());
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        tracing::warn!(
+            "Failed to replace avahi config {}: {}",
+            path.display(),
+            error
+        );
+        return;
+    }
+    tracing::info!(
+        "Updated avahi allow-interfaces to include {}",
+        BRIDGE_IF
+    );
+    if avahi_daemon_active() {
+        match run_command("systemctl", &["restart", "avahi-daemon"]) {
+            Ok(_) => tracing::info!("Restarted avahi-daemon to advertise mDNS on {}", BRIDGE_IF),
+            Err(error) => tracing::warn!("Failed to restart avahi-daemon: {}", error),
+        }
     }
 }
 
@@ -639,17 +727,94 @@ fn restore_or_combine(journal: &BridgeJournal, primary: AppError) -> AppError {
     }
 }
 
-fn reset_bridge_interface() -> Result<()> {
-    for profile_uuid in connection_uuids()? {
-        if connection_value(&profile_uuid, "connection.interface-name")? == BRIDGE_IF {
-            tracing::warn!(
-                "Removing NetworkManager profile {} bound to reserved interface {}",
-                profile_uuid,
-                BRIDGE_IF
-            );
-            run_nmcli(&["connection", "delete", "uuid", &profile_uuid])?;
+fn restore_original_connection(journal: &BridgeJournal, original_uuid: &str) -> Result<()> {
+    let deadline = Instant::now() + UPLINK_RESTORE_TIMEOUT;
+    let mut last_error = None;
+    loop {
+        if active_connection_uuid(&journal.uplink)
+            .ok()
+            .as_deref()
+            == Some(original_uuid)
+        {
+            return Ok(());
+        }
+        match run_nmcli(&[
+            "connection",
+            "up",
+            "uuid",
+            original_uuid,
+            "ifname",
+            &journal.uplink,
+        ]) {
+            Ok(_) => return Ok(()),
+            Err(error) => last_error = Some(error),
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    // The original device can briefly report no carrier during boot. Retry
+    // connecting the device directly as a fallback before giving up.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match run_nmcli(&["device", "connect", &journal.uplink]) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                last_error = Some(error);
+            }
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    Err(last_error.unwrap_or_else(|| {
+        AppError::Internal(format!(
+            "could not restore uplink {} after reboot",
+            journal.uplink
+        ))
+    }))
+}
+
+fn remove_owned_profile_files() {
+    let dir = Path::new("/etc/NetworkManager/system-connections");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.ends_with(".nmconnection") {
+            continue;
+        }
+        let stem = name.trim_end_matches(".nmconnection");
+        if is_owned_transaction_profile(stem, "") {
+            if let Err(error) = fs::remove_file(entry.path()) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        "Failed to remove stale OTG profile file {}: {}",
+                        entry.path().display(),
+                        error
+                    );
+                }
+            }
         }
     }
+}
+
+fn reset_bridge_interface() -> Result<()> {
+    for profile in list_connection_identities()? {
+        if is_owned_transaction_profile(&profile.name, &profile.interface_name) {
+            tracing::warn!(
+                "Removing stale One-KVM OTG network profile {} ({})",
+                profile.name,
+                profile.uuid
+            );
+            run_nmcli(&["connection", "delete", "uuid", &profile.uuid])?;
+        }
+    }
+    remove_owned_profile_files();
     delete_bridge_interface()
 }
 
@@ -853,8 +1018,245 @@ fn write_journal(journal: &BridgeJournal) -> Result<()> {
     let temporary = path.with_extension("json.tmp");
     fs::write(&temporary, value)
         .map_err(|e| AppError::Internal(format!("Failed to write bridge recovery journal: {e}")))?;
+    let _ = fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600));
     fs::rename(&temporary, path)
-        .map_err(|e| AppError::Internal(format!("Failed to commit bridge recovery journal: {e}")))
+        .map_err(|e| AppError::Internal(format!("Failed to commit bridge recovery journal: {e}")))?;
+    let _ = fs::remove_file(LEGACY_JOURNAL_PATH);
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConnectionIdentity {
+    uuid: String,
+    name: String,
+    interface_name: String,
+}
+
+fn read_journal() -> Result<Option<BridgeJournal>> {
+    for path in [JOURNAL_PATH, LEGACY_JOURNAL_PATH] {
+        let value = match fs::read_to_string(path) {
+            Ok(value) => value,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(AppError::Internal(format!(
+                    "Failed to read OTG network recovery journal {path}: {error}"
+                )))
+            }
+        };
+        return match serde_json::from_str::<BridgeJournal>(&value) {
+            Ok(journal) if journal.version == JOURNAL_VERSION => Ok(Some(journal)),
+            Ok(journal) => Err(AppError::Config(format!(
+                "Unsupported OTG network recovery journal version {}",
+                journal.version
+            ))),
+            Err(error) => Err(AppError::Config(format!(
+                "Invalid OTG network recovery journal: {error}"
+            ))),
+        };
+    }
+    Ok(None)
+}
+
+fn remove_journal_files() -> Result<()> {
+    let mut errors = Vec::new();
+    for path in [JOURNAL_PATH, LEGACY_JOURNAL_PATH] {
+        if let Err(error) = fs::remove_file(path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                errors.push(format!("{path}: {error}"));
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::Internal(format!(
+            "Failed to remove OTG network recovery journal: {}",
+            errors.join("; ")
+        )))
+    }
+}
+
+fn list_connection_identities() -> Result<Vec<ConnectionIdentity>> {
+    let mut result = Vec::new();
+    for uuid in connection_uuids()? {
+        let name = connection_value(&uuid, "connection.id").unwrap_or_default();
+        let interface_name = connection_value(&uuid, "connection.interface-name").unwrap_or_default();
+        result.push(ConnectionIdentity {
+            uuid,
+            name,
+            interface_name,
+        });
+    }
+    Ok(result)
+}
+
+fn is_owned_transaction_profile(name: &str, interface_name: &str) -> bool {
+    interface_name == BRIDGE_IF
+        || ["bridge", "uplink", "usb"]
+            .iter()
+            .any(|kind| name.starts_with(&format!("{PROFILE_PREFIX}-{kind}-")))
+}
+
+fn network_manager_running() -> bool {
+    Command::new("nmcli")
+        .env("LC_ALL", "C")
+        .args(["-t", "-f", "RUNNING", "general"])
+        .output()
+        .is_ok_and(|output| {
+            output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "running"
+        })
+}
+
+fn recover_unjournaled_network_manager() -> Result<()> {
+    if !network_manager_running() {
+        return Ok(());
+    }
+    let mut errors = Vec::new();
+    if let Ok(profiles) = list_connection_identities() {
+        for profile in profiles {
+            if is_owned_transaction_profile(&profile.name, &profile.interface_name) {
+                tracing::warn!(
+                    "Removing stale One-KVM OTG network profile {} ({}) without recovery journal",
+                    profile.name,
+                    profile.uuid
+                );
+                if let Err(error) = run_nmcli(&["connection", "delete", "uuid", &profile.uuid]) {
+                    errors.push(format!("failed to delete profile {}: {error}", profile.uuid));
+                }
+            }
+        }
+    }
+    remove_owned_profile_files();
+    if let Err(error) = delete_bridge_interface() {
+        errors.push(format!("failed to delete bridge interface: {error}"));
+    }
+    // Best effort: bring a disconnected physical ETHERNET device back via any
+    // remaining persistent base profile (or NetworkManager's default profile).
+    if errors.is_empty() {
+        if let Ok(devices) = enumerate_network_manager_devices() {
+            for device in devices {
+                if device.interface_type == "ethernet"
+                    && device.state == "disconnected"
+                    && is_physical_network_interface(&device.name)
+                {
+                    if let Err(error) = run_nmcli(&["device", "connect", &device.name]) {
+                        tracing::debug!(
+                            "Best-effort nmcli device connect {} failed: {}",
+                            device.name,
+                            error
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::Config(errors.join("; ")))
+    }
+}
+
+fn persistent_connection_uuids() -> Result<Vec<String>> {
+    let dir = Path::new("/etc/NetworkManager/system-connections");
+    let mut uuids = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(uuids),
+        Err(error) => {
+            return Err(AppError::Internal(format!(
+                "Failed to read {}: {error}",
+                dir.display()
+            )))
+        }
+    };
+    for entry in entries.flatten() {
+        if entry.path().extension().and_then(|value| value.to_str()) != Some("nmconnection") {
+            continue;
+        }
+        let Ok(value) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        for line in value.lines() {
+            if let Some(uuid) = line.trim().strip_prefix("uuid=") {
+                if !uuid.trim().is_empty() {
+                    uuids.push(uuid.trim().to_string());
+                }
+                break;
+            }
+        }
+    }
+    Ok(uuids)
+}
+
+fn ensure_persistent_uplink_connection(uplink: &str, active_uuid: &str) -> Result<String> {
+    if persistent_connection_uuids()?.iter().any(|uuid| uuid == active_uuid) {
+        return Ok(active_uuid.to_string());
+    }
+    let base_name = format!("{PROFILE_PREFIX}-base-{uplink}");
+    if let Ok(uuid) = connection_value(&base_name, "connection.uuid") {
+        if !uuid.is_empty() && uuid != "--" {
+            let _ = run_nmcli(&[
+                "connection",
+                "modify",
+                &uuid,
+                "connection.autoconnect",
+                "yes",
+            ]);
+            return Ok(uuid);
+        }
+    }
+    tracing::info!(
+        "Original uplink profile {} is not persistent; cloning it as {}",
+        active_uuid,
+        base_name
+    );
+    run_nmcli(&["connection", "clone", active_uuid, &base_name])?;
+    let uuid = connection_value(&base_name, "connection.uuid")?;
+    if uuid.is_empty() || uuid == "--" {
+        return Err(AppError::Internal(format!(
+            "Failed to resolve cloned persistent uplink profile {base_name}"
+        )));
+    }
+    run_nmcli(&[
+        "connection",
+        "modify",
+        &uuid,
+        "connection.autoconnect",
+        "yes",
+        "connection.interface-name",
+        uplink,
+    ])?;
+    Ok(uuid)
+}
+
+fn wait_for_network_manager_bridge_candidate(requested: &str) -> Result<NetworkInterfaceInfo> {
+    let deadline = Instant::now() + UPLINK_WAIT_TIMEOUT;
+    let mut attempted_connect = false;
+    loop {
+        let interfaces = list_network_interfaces()?;
+        match select_bridge_candidate(&interfaces, requested) {
+            Ok(selected) => return Ok(selected.clone()),
+            Err(error) if Instant::now() >= deadline => return Err(error),
+            Err(_) => {
+                if !attempted_connect {
+                    attempted_connect = true;
+                    if let Ok(devices) = enumerate_network_manager_devices() {
+                        for device in devices {
+                            if device.interface_type == "ethernet"
+                                && device.state == "disconnected"
+                                && is_physical_network_interface(&device.name)
+                                && (requested.is_empty() || requested == device.name)
+                            {
+                                let _ = run_nmcli(&["device", "connect", &device.name]);
+                            }
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
 }
 
 fn connection_value(connection: &str, property: &str) -> Result<String> {
@@ -1048,6 +1450,50 @@ mod tests {
         assert_eq!(decoded.bridge_profile_name, None);
         assert_eq!(decoded.uplink_profile_name, None);
         assert_eq!(decoded.usb_profile_name, None);
+    }
+
+    #[test]
+    fn avahi_allow_interfaces_appends_bridge_only_in_server_section() {
+        let original = "[server]\nallow-interfaces=eth0,wlan0\n\n[wide-area]\nallow-interfaces=eth1\n";
+        let (updated, changed) = ensure_avahi_allow_interface(original, "okvm-br0");
+        assert!(changed);
+        assert!(updated.contains("allow-interfaces=eth0,wlan0,okvm-br0\n"));
+        assert!(updated.contains("[wide-area]\nallow-interfaces=eth1\n"));
+        let (unchanged, changed_again) = ensure_avahi_allow_interface(&updated, "okvm-br0");
+        assert!(!changed_again);
+        assert_eq!(unchanged, updated);
+    }
+
+    #[test]
+    fn avahi_commented_or_missing_allow_interfaces_is_untouched() {
+        let commented = "[server]\n#allow-interfaces=eth0\n";
+        assert_eq!(
+            ensure_avahi_allow_interface(commented, "okvm-br0"),
+            (commented.to_string(), false)
+        );
+        let absent = "[server]\nuse-ipv4=yes\n";
+        assert_eq!(
+            ensure_avahi_allow_interface(absent, "okvm-br0"),
+            (absent.to_string(), false)
+        );
+    }
+
+    #[test]
+    fn owned_transaction_profiles_exclude_base_and_user_profiles() {
+        assert!(is_owned_transaction_profile(
+            "one-kvm-otg-bridge-123456",
+            "okvm-br0"
+        ));
+        assert!(is_owned_transaction_profile(
+            "one-kvm-otg-uplink-123456",
+            "eth0"
+        ));
+        assert!(is_owned_transaction_profile("one-kvm-otg-usb-123456", "usb0"));
+        assert!(!is_owned_transaction_profile(
+            "one-kvm-otg-base-eth0",
+            "eth0"
+        ));
+        assert!(!is_owned_transaction_profile("eth0-auto", "eth0"));
     }
 
     #[test]

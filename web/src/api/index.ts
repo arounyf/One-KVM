@@ -762,6 +762,8 @@ export interface VideoDevice {
   has_signal: boolean
   control_mode: VideoControlMode
   input_status: VideoInputStatus
+  bridge_kind: string | null
+  edid_supported: boolean
 }
 
 export interface DeviceList {
@@ -778,6 +780,7 @@ export interface DeviceList {
     ttyd_available: boolean
     rustdesk_available: boolean
   }
+  loopout_supported: boolean
 }
 
 function encodeDrivePath(path: string): string {

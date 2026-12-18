@@ -2,7 +2,8 @@
 
 use std::fs::File;
 use std::io;
-use std::os::fd::AsFd;
+use std::ops::Deref;
+use std::os::fd::{AsFd, AsRawFd};
 #[cfg(feature = "rkmpp")]
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -20,7 +21,7 @@ use v4l2r::ioctl::{
     PlaneMapping, QBufPlane, QBuffer, QueryBuffer, QueryDvTimingsError, SubscribeEventFlags,
     V4l2Buffer,
 };
-use v4l2r::memory::{MemoryType, MmapHandle};
+use v4l2r::memory::{DmaBuf, MemoryType, MmapHandle, PlaneHandle};
 use v4l2r::nix::errno::Errno;
 use v4l2r::{Format as V4l2rFormat, PixelFormat as V4l2rPixelFormat, QueueType};
 
@@ -46,6 +47,48 @@ fn append_capture_plane(dst: &mut Vec<u8>, mapping: &[u8], offset: usize, bytes:
     let start = offset.min(mapping.len());
     let end = offset.saturating_add(bytes).min(mapping.len());
     dst.extend_from_slice(&mapping[start..end]);
+}
+
+/// 采集缓冲平面：MMAP 模式由 v4l2r 映射；零拷贝模式由环出引擎的 GEM 提供只读视图。
+pub enum CapturePlane {
+    Mmap(PlaneMapping),
+    Shared(&'static [u8]),
+}
+
+impl Deref for CapturePlane {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            CapturePlane::Mmap(mapping) => mapping,
+            CapturePlane::Shared(slice) => slice,
+        }
+    }
+}
+
+impl AsRef<[u8]> for CapturePlane {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            CapturePlane::Mmap(mapping) => mapping,
+            CapturePlane::Shared(slice) => slice,
+        }
+    }
+}
+
+/// V4L2 DMABUF 队列用的平面句柄：只保存 fd 和长度，不持有 fd 所有权。
+#[derive(Debug)]
+struct DmabufPlaneHandle {
+    fd: std::os::fd::RawFd,
+    len: u32,
+}
+
+impl PlaneHandle for DmabufPlaneHandle {
+    type Memory = DmaBuf;
+
+    fn fill_v4l2_plane(&self, plane: &mut v4l2r::bindings::v4l2_plane) {
+        plane.m.fd = self.fd;
+        plane.length = self.len;
+    }
 }
 
 /// When set, DV ioctls use the subdev (rkcif: video node has no DV ioctls).
@@ -74,10 +117,13 @@ pub struct CaptureStream {
     source_fps: Option<f64>,
     stride: u32,
     timeout: Duration,
-    mappings: Vec<Vec<PlaneMapping>>,
+    mappings: Vec<Vec<CapturePlane>>,
+    memory_type: MemoryType,
+    dmabuf_handles: Vec<File>,
     loopout: Option<crate::video::loopout::LoopOut>,
     subdev_fd: Option<File>,
     bridge_kind: Option<CsiBridgeKind>,
+    full_range: bool,
     native_hdmirx_state: Option<NativeHdmirxState>,
     native_hdmirx_next_state_check: Option<Instant>,
     #[cfg(feature = "rkmpp")]
@@ -85,6 +131,74 @@ pub struct CaptureStream {
     /// dma-buf 导出复用：打开时导出一次，之后每帧只 dup（见 with_next_dmabuf）
     #[cfg(feature = "rkmpp")]
     dmabuf_cache: Option<Vec<OwnedFd>>,
+}
+
+/// 零拷贝环出：用 V4L2_MEMORY_DMABUF 请求缓冲，让环出引擎分配 GEM 并导出
+/// dmabuf fd 交给驱动直接写入。仅支持单平面格式（NV12 / RGB888）。
+fn try_gem_capture(
+    fd: &File,
+    queue: QueueType,
+    buffer_count: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+    fourcc: u32,
+) -> std::result::Result<(Vec<&'static [u8]>, Vec<File>, crate::video::loopout::LoopOut), String> {
+    let req: v4l2_requestbuffers = ioctl::reqbufs(
+        fd,
+        queue,
+        MemoryType::DmaBuf,
+        buffer_count,
+        MemoryConsistency::empty(),
+    )
+    .map_err(|e| format!("REQBUFS(DMABUF, {})", e))?;
+    let allocated = req.count as usize;
+
+    let result = (|| -> std::result::Result<_, String> {
+        if allocated == 0 || allocated > 16 {
+            return Err(format!("driver returned {} DMABUF buffers", allocated));
+        }
+        if stride == 0 {
+            return Err("stride is 0".to_string());
+        }
+        let query: QueryBuffer = ioctl::querybuf(fd, queue, 0)
+            .map_err(|e| format!("QUERYBUF(DMABUF): {}", e))?;
+        if query.planes.len() != 1 {
+            return Err(format!(
+                "expected 1 plane, driver returned {}",
+                query.planes.len()
+            ));
+        }
+        let plane_len = query.planes[0].length;
+        if plane_len == 0 {
+            return Err("driver returned plane length 0".to_string());
+        }
+        let (loopout, fds) = crate::video::loopout::LoopOut::start_dmabuf(
+            width, height, stride, plane_len, fourcc, allocated as u32,
+        )
+        .ok_or_else(|| format!("DRM engine: {}", crate::video::loopout::last_error()))?;
+        let mut views = Vec::with_capacity(allocated);
+        for index in 0..allocated {
+            views.push(
+                loopout
+                    .buffer_view(index)
+                    .ok_or_else(|| format!("GEM buffer view {} unavailable", index))?,
+            );
+        }
+        let files: Vec<File> = fds.into_iter().map(File::from).collect();
+        Ok((views, files, loopout))
+    })();
+
+    if result.is_err() {
+        let _ = ioctl::reqbufs::<v4l2_requestbuffers>(
+            fd,
+            queue,
+            MemoryType::DmaBuf,
+            0,
+            MemoryConsistency::empty(),
+        );
+    }
+    result
 }
 
 fn open_capture_device(path: &Path) -> io::Result<File> {
@@ -299,42 +413,96 @@ impl CaptureStream {
             }
         }
 
-        let req: v4l2_requestbuffers = ioctl::reqbufs(
-            &fd,
-            queue,
-            MemoryType::Mmap,
-            buffer_count,
-            MemoryConsistency::empty(),
-        )
-        .map_err(|e| AppError::VideoError(format!("Failed to request buffers: {}", e)))?;
-        let allocated = req.count as usize;
-        if allocated == 0 {
-            return Err(AppError::VideoError(
-                "Driver returned zero capture buffers".to_string(),
-            ));
+        // 环出：NV12 直接送；BGR24/RGB24 在 DRM 侧声明 RGB888
+        // （AIoT-3588A 实测：hdmirx 报 BGR3 但内存是 R,G,B，声明 RGB888 颜色才对）
+        let loopout_fourcc = match actual_format {
+            PixelFormat::Nv12 => Some(0x3231_564e_u32), // DRM_FORMAT_NV12
+            PixelFormat::Bgr24 | PixelFormat::Rgb24 => Some(0x3432_4752_u32), // DRM_FORMAT_RGB888
+            _ => None,
+        };
+
+        // 零拷贝环出：GEM 缓冲通过 V4L2_MEMORY_DMABUF 交给驱动直接写入，
+        // 环出直接翻对应的 GEM framebuffer；初始化失败则回退传统 MMAP + 拷贝。
+        let mut memory_type = MemoryType::Mmap;
+        let mut mappings: Vec<Vec<CapturePlane>> = Vec::new();
+        let mut dmabuf_handles: Vec<File> = Vec::new();
+        let mut zero_copy_loopout: Option<crate::video::loopout::LoopOut> = None;
+        if crate::video::loopout::enabled() {
+            if let Some(fourcc) = loopout_fourcc {
+                match try_gem_capture(
+                    &fd,
+                    queue,
+                    buffer_count.max(2),
+                    actual_resolution.width,
+                    actual_resolution.height,
+                    stride,
+                    fourcc,
+                ) {
+                    Ok((gem_planes, files, loopout)) => {
+                        mappings = gem_planes
+                            .into_iter()
+                            .map(|view| vec![CapturePlane::Shared(view)])
+                            .collect();
+                        dmabuf_handles = files;
+                        zero_copy_loopout = Some(loopout);
+                        memory_type = MemoryType::DmaBuf;
+                        info!(
+                            "loop-out: zero-copy capture active ({}x{} {:?} stride={}, {} GEM buffers)",
+                            actual_resolution.width,
+                            actual_resolution.height,
+                            actual_format,
+                            stride,
+                            mappings.len()
+                        );
+                    }
+                    Err(reason) => {
+                        warn!(
+                            "loop-out: zero-copy DMABUF setup failed ({}), falling back to copy mode",
+                            reason
+                        );
+                    }
+                }
+            }
         }
 
-        let mut mappings = Vec::with_capacity(allocated);
-        for index in 0..allocated as u32 {
-            let query: QueryBuffer = ioctl::querybuf(&fd, queue, index as usize).map_err(|e| {
-                AppError::VideoError(format!("Failed to query buffer {}: {}", index, e))
-            })?;
-
-            if query.planes.is_empty() {
-                return Err(AppError::VideoError(format!(
-                    "Driver returned zero planes for buffer {}",
-                    index
-                )));
+        if mappings.is_empty() {
+            let req: v4l2_requestbuffers = ioctl::reqbufs(
+                &fd,
+                queue,
+                MemoryType::Mmap,
+                buffer_count,
+                MemoryConsistency::empty(),
+            )
+            .map_err(|e| AppError::VideoError(format!("Failed to request buffers: {}", e)))?;
+            let allocated = req.count as usize;
+            if allocated == 0 {
+                return Err(AppError::VideoError(
+                    "Driver returned zero capture buffers".to_string(),
+                ));
             }
 
-            let mut plane_maps = Vec::with_capacity(query.planes.len());
-            for plane in &query.planes {
-                let mapping = ioctl::mmap(&fd, plane.mem_offset, plane.length).map_err(|e| {
-                    AppError::VideoError(format!("Failed to mmap buffer {}: {}", index, e))
+            mappings = Vec::with_capacity(allocated);
+            for index in 0..allocated as u32 {
+                let query: QueryBuffer = ioctl::querybuf(&fd, queue, index as usize).map_err(|e| {
+                    AppError::VideoError(format!("Failed to query buffer {}: {}", index, e))
                 })?;
-                plane_maps.push(mapping);
+
+                if query.planes.is_empty() {
+                    return Err(AppError::VideoError(format!(
+                        "Driver returned zero planes for buffer {}",
+                        index
+                    )));
+                }
+
+                let mut plane_maps = Vec::with_capacity(query.planes.len());
+                for plane in &query.planes {
+                    let mapping = ioctl::mmap(&fd, plane.mem_offset, plane.length).map_err(|e| {
+                        AppError::VideoError(format!("Failed to mmap buffer {}: {}", index, e))
+                    })?;
+                    plane_maps.push(CapturePlane::Mmap(mapping));
+                }
+                mappings.push(plane_maps);
             }
-            mappings.push(plane_maps);
         }
 
         #[cfg(feature = "rkmpp")]
@@ -355,16 +523,11 @@ impl CaptureStream {
             .minimum_bytes()
         });
 
-        // 环出：NV12 直接送；BGR24/RGB24 在 DRM 侧声明 RGB888
-        // （AIoT-3588A 实测：hdmirx 报 BGR3 但内存是 R,G,B，声明 RGB888 颜色才对）
-        let loopout_fourcc = match actual_format {
-            PixelFormat::Nv12 => Some(0x3231_564e_u32), // DRM_FORMAT_NV12
-            PixelFormat::Bgr24 | PixelFormat::Rgb24 => Some(0x3432_4752_u32), // DRM_FORMAT_RGB888
-            _ => None,
-        };
-        let loopout = if crate::video::loopout::enabled() {
+        let loopout = if zero_copy_loopout.is_some() {
+            zero_copy_loopout
+        } else if crate::video::loopout::enabled() {
             loopout_fourcc.and_then(|fourcc| {
-                crate::video::loopout::LoopOut::start(
+                let started = crate::video::loopout::LoopOut::start(
                     actual_resolution.width,
                     actual_resolution.height,
                     stride,
@@ -374,12 +537,32 @@ impl CaptureStream {
                         .map(|m| m.len() as u32)
                         .unwrap_or(0),
                     fourcc,
-                )
+                );
+                if started.is_none() {
+                    warn!(
+                        "loop-out: DRM engine init failed (copy mode): {}",
+                        crate::video::loopout::last_error()
+                    );
+                }
+                started
             })
         } else {
             None
         };
 
+        // 零拷贝 DMABUF 采集的 GEM fd 是稳定的，DmaEncoder 在初始化时已导入，
+        // 不需要每帧 fresh_fd 重导（fresh_fd 会触发 mpp_buffer_import）。
+        #[cfg(feature = "rkmpp")]
+        let dmabuf_cache = None;
+
+        // RK628 outputs full-range YUV on rkcif (V4L2 reports DEFAULT
+        // quantization). Signal it to the encoder; allow an explicit override
+        // for other full-range capture paths.
+        let full_range = match std::env::var("ONE_KVM_CAPTURE_FULL_RANGE").ok().as_deref() {
+            Some("1") | Some("true") | Some("yes") => true,
+            Some("0") | Some("false") | Some("no") => false,
+            _ => bridge.kind == Some(CsiBridgeKind::Rk628),
+        };
         let mut stream = Self {
             fd,
             queue,
@@ -389,14 +572,17 @@ impl CaptureStream {
             stride,
             timeout,
             mappings,
+            memory_type,
+            dmabuf_handles,
             subdev_fd: subdev_fd_opt,
             bridge_kind: bridge.kind,
+            full_range,
             native_hdmirx_state,
             native_hdmirx_next_state_check,
             #[cfg(feature = "rkmpp")]
             dma_layout_bytes,
             #[cfg(feature = "rkmpp")]
-            dmabuf_cache: None,
+            dmabuf_cache,
             loopout,
         };
 
@@ -436,6 +622,10 @@ impl CaptureStream {
 
     pub fn source_fps(&self) -> Option<f64> {
         self.source_fps
+    }
+
+    pub fn full_range(&self) -> bool {
+        self.full_range
     }
 
     pub fn stride(&self) -> u32 {
@@ -509,7 +699,7 @@ impl CaptureStream {
         }
 
         let dqbuf: V4l2Buffer =
-            ioctl::dqbuf(&self.fd, self.queue, MemoryType::Mmap).map_err(|error| {
+            ioctl::dqbuf(&self.fd, self.queue, self.memory_type).map_err(|error| {
                 let message = error.to_string();
                 let error = if error.into_errno() == Errno::EAGAIN as i32 {
                     io::Error::from(io::ErrorKind::WouldBlock)
@@ -541,6 +731,20 @@ impl CaptureStream {
                 io::ErrorKind::Unsupported,
                 "Unsupported RKMPP DMA capture layout",
             ));
+        }
+        if self.memory_type == MemoryType::DmaBuf {
+            return self
+                .dmabuf_handles
+                .iter()
+                .enumerate()
+                .map(|(index, file)| {
+                    let fd: OwnedFd = file
+                        .try_clone()
+                        .map_err(|error| io::Error::other(error.to_string()))?
+                        .into();
+                    Ok((fd, self.mappings[index][0].len()))
+                })
+                .collect();
         }
         self.mappings
             .iter()
@@ -575,8 +779,13 @@ impl CaptureStream {
         // dma-buf 导出复用：打开时导出一次，之后每帧只 dup，省掉每帧一次 EXPBUF
         // 和 MPP 重新 import（1080p60 实测 41.9 → 59.7fps、CPU 76.8% → 44.4%）。
         // 老 BSP 若出现花屏/画面异常，设 ONE_KVM_DMABUF_REUSE=0 回到每帧重新导出。
+        // 零拷贝 DMABUF 采集的缓冲本来就是 GEM，直接复用其 fd，不做 EXPBUF。
         // 必须在 lease 创建前取：lease 的闭包按 &self 借用，之后不能再改 self。
-        if !native_hdmi && dmabuf_reuse_enabled() && self.dmabuf_cache.is_none() {
+        if !native_hdmi
+            && self.memory_type == MemoryType::Mmap
+            && dmabuf_reuse_enabled()
+            && self.dmabuf_cache.is_none()
+        {
             let mut fds = Vec::with_capacity(self.mappings.len());
             let mut failed = false;
             for plane_index in 0..self.mappings.len() {
@@ -615,12 +824,14 @@ impl CaptureStream {
             lease.finish()?;
             return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
         }
+        let field = buffer.as_v4l2_buffer().field;
         if !native_hdmi
-            && buffer.as_v4l2_buffer().field != v4l2r::bindings::v4l2_field_V4L2_FIELD_NONE
+            && field != v4l2r::bindings::v4l2_field_V4L2_FIELD_NONE
+            && field != v4l2r::bindings::v4l2_field_V4L2_FIELD_ANY
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Interlaced USB DMA frames are not supported",
+                format!("Interlaced DMA frames are not supported (field={field})"),
             )
             .into());
         }
@@ -648,13 +859,21 @@ impl CaptureStream {
             }
             return Err(CaptureReadError::SourceChanged);
         }
+        if let Some(loopout) = &self.loopout {
+            if self.memory_type == MemoryType::DmaBuf {
+                loopout.submit_index(index);
+            } else {
+                let frame: &[u8] = &self.mappings[index][0];
+                loopout.submit(frame);
+            }
+        }
         // UVC commonly fills vmalloc memory on the CPU. Older BSP exporters
         // cache DMA attachments without usable per-frame CPU-access sync hooks.
         // A fresh export object forces a fresh device mapping of this completed
         // frame. Reuse the actual capture allocation, not a stale attachment.
         let fresh_fd = if let Some(fd) = cached_fd {
             Some(fd)
-        } else if !native_hdmi {
+        } else if !native_hdmi && self.memory_type == MemoryType::Mmap {
             Some(
                 ioctl::expbuf(
                     &self.fd,
@@ -682,6 +901,59 @@ impl CaptureStream {
             },
             output,
         ))
+    }
+
+    /// 环出引擎是否已初始化（零拷贝/拷贝模式均可）。
+    pub fn loopout_ready(&self) -> bool {
+        self.loopout.is_some()
+    }
+
+    /// 仅环出模式：DQ 后直接让环出引擎翻页（零拷贝时是同一个 GEM），
+    /// 不向 Vec 拷贝像素，也不给编码器；没有观众时使用。
+    pub fn next_loopout_only(&mut self) -> std::result::Result<CaptureMeta, CaptureReadError> {
+        let dqbuf = self.dequeue_buffer()?;
+        let index = dqbuf.as_v4l2_buffer().index as usize;
+        let sequence = dqbuf.as_v4l2_buffer().sequence as u64;
+        if index >= self.mappings.len() {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidData, "Invalid capture buffer index").into(),
+            );
+        }
+        let total = dqbuf
+            .planes_iter()
+            .map(|plane| *plane.bytesused as usize)
+            .sum::<usize>();
+        if let Some(loopout) = &self.loopout {
+            if total > 0 {
+                if self.memory_type == MemoryType::DmaBuf {
+                    loopout.submit_index(index);
+                } else {
+                    let frame: &[u8] = &self.mappings[index][0];
+                    loopout.submit(frame);
+                }
+            }
+        }
+        self.queue_buffer(index as u32)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+
+        if let Some(expected) = self.expected_capture_bytes() {
+            if total > 0 && total != expected {
+                warn!(
+                    "DQBUF bytes_used ({}) != expected ({}) for {:?} {}x{} stride={} — requesting stream re-open",
+                    total,
+                    expected,
+                    self.format,
+                    self.resolution.width,
+                    self.resolution.height,
+                    self.stride
+                );
+                return Err(CaptureReadError::SourceChanged);
+            }
+        }
+        Ok(CaptureMeta {
+            bytes_used: total,
+            sequence,
+        })
     }
 
     pub fn next_into(
@@ -719,7 +991,11 @@ impl CaptureStream {
 
         if let Some(loopout) = &self.loopout {
             if total > 0 {
-                loopout.submit(dst);
+                if self.memory_type == MemoryType::DmaBuf {
+                    loopout.submit_index(index);
+                } else {
+                    loopout.submit(dst);
+                }
             }
         }
 
@@ -898,19 +1174,50 @@ impl CaptureStream {
     }
 
     fn queue_buffer(&self, index: u32) -> Result<()> {
-        let handle = MmapHandle;
-        let planes = self.mappings[index as usize]
-            .iter()
-            .map(|mapping| {
+        match self.memory_type {
+            MemoryType::Mmap => {
+                let handle = MmapHandle;
+                let planes = self.mappings[index as usize]
+                    .iter()
+                    .map(|mapping| {
+                        let mut plane = QBufPlane::new_from_handle(&handle, 0);
+                        plane.0.length = mapping.len() as u32;
+                        plane
+                    })
+                    .collect();
+                let mut qbuf: QBuffer<MmapHandle> = QBuffer::new(self.queue, index);
+                qbuf.planes = planes;
+                ioctl::qbuf::<_, ()>(&self.fd, qbuf)
+                    .map_err(|e| AppError::VideoError(format!("Failed to queue buffer: {}", e)))?;
+            }
+            MemoryType::DmaBuf => {
+                let file = self.dmabuf_handles.get(index as usize).ok_or_else(|| {
+                    AppError::VideoError(format!("Missing DMABUF handle for buffer {}", index))
+                })?;
+                let len = self
+                    .mappings
+                    .get(index as usize)
+                    .and_then(|planes| planes.first())
+                    .map(|mapping| mapping.len() as u32)
+                    .unwrap_or(0);
+                let handle = DmabufPlaneHandle {
+                    fd: file.as_raw_fd(),
+                    len,
+                };
                 let mut plane = QBufPlane::new_from_handle(&handle, 0);
-                plane.0.length = mapping.len() as u32;
-                plane
-            })
-            .collect();
-        let mut qbuf: QBuffer<MmapHandle> = QBuffer::new(self.queue, index);
-        qbuf.planes = planes;
-        ioctl::qbuf::<_, ()>(&self.fd, qbuf)
-            .map_err(|e| AppError::VideoError(format!("Failed to queue buffer: {}", e)))?;
+                plane.0.length = len;
+                let mut qbuf: QBuffer<DmabufPlaneHandle> = QBuffer::new(self.queue, index);
+                qbuf.planes = vec![plane];
+                ioctl::qbuf::<_, ()>(&self.fd, qbuf)
+                    .map_err(|e| AppError::VideoError(format!("Failed to queue DMABUF buffer: {}", e)))?;
+            }
+            other => {
+                return Err(AppError::VideoError(format!(
+                    "Unsupported capture memory type: {:?}",
+                    other
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -993,10 +1300,11 @@ impl Drop for CaptureStream {
         // Explicit munmap *before* REQBUFS(0) — the kernel refuses to free the
         // buffer list while mappings are outstanding.
         self.mappings.clear();
+        self.dmabuf_handles.clear();
         if let Err(e) = ioctl::reqbufs::<v4l2_requestbuffers>(
             &self.fd,
             self.queue,
-            MemoryType::Mmap,
+            self.memory_type,
             0,
             MemoryConsistency::empty(),
         ) {

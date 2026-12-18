@@ -768,7 +768,9 @@ impl AtxConfigUpdate {
                 }
             }
             crate::atx::AtxDriverType::UsbRelay => {
-                Self::validate_device_path(&config.device, "ATX LCUS HID relay")?;
+                if !crate::atx::is_auto_device(&config.device) {
+                    Self::validate_device_path(&config.device, "ATX LCUS HID relay")?;
+                }
                 Self::validate_output_channel(
                     &config.power,
                     "power",
@@ -783,7 +785,9 @@ impl AtxConfigUpdate {
                 )?;
             }
             crate::atx::AtxDriverType::Serial => {
-                Self::validate_device_path(&config.device, "ATX LCUS serial relay")?;
+                if !crate::atx::is_auto_device(&config.device) {
+                    Self::validate_device_path(&config.device, "ATX LCUS serial relay")?;
+                }
                 if config.baud_rate == 0 {
                     return Err(AppError::BadRequest(
                         "ATX baud_rate must be greater than 0".to_string(),

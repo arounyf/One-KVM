@@ -100,6 +100,7 @@ const devices = ref<DeviceList>({
     ttyd_available: false,
     rustdesk_available: false,
   },
+  loopout_supported: false,
 })
 
 const passwordStrength = computed(() => {

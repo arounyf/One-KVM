@@ -153,7 +153,7 @@ impl RuntimeBuilder {
             );
         }
 
-        if config.video.loop_out_enabled {
+        if config.video.loop_out_enabled && crate::video::loopout::output_supported() {
             // 必须先置位：重试任务可能立刻执行，此时 main 里的 set_enabled 还没跑。
             crate::video::loopout::set_enabled(true);
             let sm = stream_manager.clone();

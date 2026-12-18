@@ -129,18 +129,63 @@ async fn main() -> anyhow::Result<()> {
         .build()
         .await?;
     let config = runtime.config();
-    one_kvm::video::loopout::set_enabled(config.video.loop_out_enabled);
+    one_kvm::video::loopout::set_enabled(
+        config.video.loop_out_enabled && one_kvm::video::loopout::output_supported(),
+    );
+    let state = runtime.state().clone();
     if !config.video.edid.is_empty() {
         let edid = config.video.edid.clone();
+        let configured_device = config.video.device.clone();
+        let edid_state = state.clone();
         tokio::spawn(async move {
-            // 等采集管线先起来，再切 EDID（切换会拉低 HPD 约 2 秒）
+            // 等采集管线先起来，再切 EDID（切换会拉低 HPD 约 1~2 秒）
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            if let Err(error) = one_kvm::video::edid::apply(&edid) {
+            let devices = match edid_state.stream_manager.list_devices().await {
+                Ok(devices) => devices,
+                Err(error) => {
+                    tracing::warn!("edid: failed to list devices for saved EDID: {}", error);
+                    return;
+                }
+            };
+            let target = configured_device
+                .as_deref()
+                .and_then(|path| {
+                    devices
+                        .iter()
+                        .find(|device| device.path.to_string_lossy().as_ref() == path)
+                })
+                .or_else(|| {
+                    devices.iter().find(|device| {
+                        one_kvm::video::edid::supported_for_device(
+                            &device.path,
+                            device.bridge_kind.as_deref(),
+                        )
+                    })
+                });
+            let Some(device) = target else {
+                tracing::warn!("edid: no EDID-capable video device found for saved EDID");
+                return;
+            };
+            if !one_kvm::video::edid::supported_for_device(
+                &device.path,
+                device.bridge_kind.as_deref(),
+            ) {
+                tracing::warn!(
+                    "edid: device {} ({}) does not support EDID switching",
+                    device.path.display(),
+                    device.bridge_kind.as_deref().unwrap_or("unknown")
+                );
+                return;
+            }
+            if let Err(error) = one_kvm::video::edid::apply_for_device(
+                &device.path,
+                device.bridge_kind.as_deref(),
+                &edid,
+            ) {
                 tracing::warn!("edid: failed to apply saved EDID: {}", error);
             }
         });
     }
-    let state = runtime.state().clone();
 
     let bind_ips = resolve_bind_addresses(&config.web)?;
     let scheme = if config.web.https_enabled {

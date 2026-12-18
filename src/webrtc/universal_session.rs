@@ -460,42 +460,46 @@ impl UniversalSession {
     pub fn set_hid_controller(&mut self, hid: Arc<HidController>) {
         let hid_clone = hid.clone();
         let data_channel = self.data_channel.clone();
+        // Serialize HID dispatch in arrival order without spawning a task per
+        // data-channel message. Per-message spawns add scheduler jitter and can
+        // reorder queued input under load.
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<HidChannelEvent>();
+
+        tokio::spawn(async move {
+            while let Some(event) = event_rx.recv().await {
+                match event {
+                    HidChannelEvent::Keyboard(kb_event) => {
+                        if let Err(e) = hid_clone.send_keyboard(kb_event).await {
+                            debug!("Failed to send keyboard event: {}", e);
+                        }
+                    }
+                    HidChannelEvent::Mouse(ms_event) => {
+                        if let Err(e) = hid_clone.send_mouse(ms_event).await {
+                            debug!("Failed to send mouse event: {}", e);
+                        }
+                    }
+                    HidChannelEvent::Consumer(consumer_event) => {
+                        if let Err(e) = hid_clone.send_consumer(consumer_event).await {
+                            debug!("Failed to send consumer event: {}", e);
+                        }
+                    }
+                }
+            }
+        });
 
         self.pc
             .on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
                 let data_channel = data_channel.clone();
-                let hid = hid_clone.clone();
+                let event_tx = event_tx.clone();
 
                 Box::pin(async move {
                     info!("Data channel with HID support: {}", dc.label());
                     *data_channel.write().await = Some(dc.clone());
 
                     dc.on_message(Box::new(move |msg: DataChannelMessage| {
-                        let hid = hid.clone();
-
-                        // webrtc-rs won't poll this future; spawn HID work for latency.
-                        tokio::spawn(async move {
-                            if let Some(event) = parse_hid_message(&msg.data) {
-                                match event {
-                                    HidChannelEvent::Keyboard(kb_event) => {
-                                        if let Err(e) = hid.send_keyboard(kb_event).await {
-                                            debug!("Failed to send keyboard event: {}", e);
-                                        }
-                                    }
-                                    HidChannelEvent::Mouse(ms_event) => {
-                                        if let Err(e) = hid.send_mouse(ms_event).await {
-                                            debug!("Failed to send mouse event: {}", e);
-                                        }
-                                    }
-                                    HidChannelEvent::Consumer(consumer_event) => {
-                                        if let Err(e) = hid.send_consumer(consumer_event).await {
-                                            debug!("Failed to send consumer event: {}", e);
-                                        }
-                                    }
-                                }
-                            }
-                        });
-
+                        if let Some(event) = parse_hid_message(&msg.data) {
+                            let _ = event_tx.send(event);
+                        }
                         Box::pin(async {})
                     }));
                 })

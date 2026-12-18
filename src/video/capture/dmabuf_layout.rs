@@ -30,6 +30,12 @@ impl DmaCaptureLayout<'_> {
                 b"BGR3" => self.width.checked_mul(3)?,
                 _ => return None,
             }
+        } else if self.driver == "rkcif" {
+            // RK628 -> rkcif 的 HDMI 采集（R66）：NV12 单平面，供 RKMPP DMA 编码 + 环出零拷贝
+            match &self.fourcc {
+                b"NV12" => self.width,
+                _ => return None,
+            }
         } else if self.configurable_usb
             && self.single_planar
             && self.driver == "uvcvideo"
@@ -102,6 +108,20 @@ mod tests {
         assert_eq!(layout.minimum_bytes(), Some(614_400));
         layout.stride = 1296;
         assert_eq!(layout.minimum_bytes(), Some(622_080));
+    }
+
+    #[test]
+    fn rkcif_nv12_allows_dma_encoding() {
+        let mut layout = usb();
+        layout.driver = "rkcif";
+        layout.bus_info = "platform:rk628-csi";
+        layout.configurable_usb = false;
+        layout.single_planar = false;
+        layout.fourcc = *b"NV12";
+        layout.width = 1920;
+        layout.height = 1080;
+        layout.stride = 1920;
+        assert_eq!(layout.minimum_bytes(), Some(3_110_400));
     }
 
     #[test]

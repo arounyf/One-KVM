@@ -1,4 +1,4 @@
-"""在软件版本旁加 FORK 徽标，标明非官方分支构建。"""
+"""在软件版本旁加 runyf 徽标，标明非官方分支构建。"""
 import sys
 from pathlib import Path
 
@@ -43,14 +43,14 @@ patch(
     [
         (
             "  deviceModel: '设备型号',",
-            "  deviceModel: '设备型号',\n  forkBuild: 'FORK',\n  forkBuildHint: '非官方分支构建，包含本地优化',",
+            "  deviceModel: '设备型号',\n  forkBuild: 'runyf',\n  forkBuildHint: '非官方分支构建，包含本地优化',",
         ),
         (
             "  deviceModel: 'Device Model',",
-            "  deviceModel: 'Device Model',\n  forkBuild: 'FORK',\n  forkBuildHint: 'Unofficial fork build with local optimizations',",
+            "  deviceModel: 'Device Model',\n  forkBuild: 'runyf',\n  forkBuildHint: 'Unofficial fork build with local optimizations',",
         ),
     ],
     marker="forkBuild",
 )
 
-print("FORK 徽标补丁完成")
+print("runyf 徽标补丁完成")

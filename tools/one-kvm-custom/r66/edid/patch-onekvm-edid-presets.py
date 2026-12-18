@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """one-kvm 前端：EDID 预设列表（参考 JetKVM 的预设 + 自定义）。
 
-预设由 `edidPresets.ts` 提供：One-KVM 1080p / 2K / 4K、DELL D2721H 1080p、
-清华同方 TF2421 1080p；另有「默认（驱动内置）」和「自定义 hex」。
+预设由 `edidPresets.ts` 提供：One-KVM 2k60hz / 4k60hz（EDID 产品名 One-KVM）、
+TF2421 1080p60hz（EDID 产品名 TF2421）；另有「One-KVM 1080p60hz（默认，驱动内置）」和「自定义 hex」。
 保存时把选中的 hex 写进 video.edid，后端按既有流程应用。
 """
 import os

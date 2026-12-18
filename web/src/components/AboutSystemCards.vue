@@ -114,7 +114,6 @@ const fields = computed(() => [
     t('settingsUi.deviceModel'),
     baseInfo.value?.device_model || baseInfo.value?.model || '—',
   ],
-  [t('settingsUi.hostname'), system.deviceInfo?.hostname || '—'],
   [t('settingsUi.kernel'), baseInfo.value?.kernel || host.value?.kernel || '—'],
   [t('settingsUi.buildDate'), (baseInfo.value?.built_at || '').slice(0, 10) || '—'],
 ])

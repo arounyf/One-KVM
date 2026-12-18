@@ -15,6 +15,7 @@ unsafe extern "C" {
         fps: c_int,
         kbps: c_int,
         gop: c_int,
+        full_range: c_int,
         fds: *const c_int,
         sizes: *const usize,
         count: usize,
@@ -53,6 +54,7 @@ pub struct DmaEncoderConfig {
     pub fps: u32,
     pub bitrate_kbps: u32,
     pub gop: u32,
+    pub full_range: bool,
 }
 
 pub struct DmaEncoder {
@@ -101,6 +103,7 @@ impl DmaEncoder {
                 config.fps as _,
                 config.bitrate_kbps as _,
                 config.gop as _,
+                config.full_range as _,
                 fds.as_ptr(),
                 sizes.as_ptr(),
                 buffers.len(),

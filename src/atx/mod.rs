@@ -29,6 +29,13 @@ pub use types::{
 };
 pub use wol::{normalize_wol_mac_address, send_wol};
 
+/// Device placeholder that lets the USB HID relay backend auto-detect the relay.
+pub(crate) const AUTO_DEVICE: &str = "auto";
+
+pub(crate) fn is_auto_device(device: &str) -> bool {
+    device.trim().eq_ignore_ascii_case(AUTO_DEVICE)
+}
+
 #[cfg(any(unix, test))]
 fn hidraw_uevent_is_usb_relay(uevent: &str) -> bool {
     let upper = uevent.to_ascii_uppercase();
@@ -38,11 +45,34 @@ fn hidraw_uevent_is_usb_relay(uevent: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn is_usb_relay_hidraw(name: &str) -> bool {
+pub(crate) fn is_usb_relay_hidraw(name: &str) -> bool {
     let uevent_path = format!("/sys/class/hidraw/{}/device/uevent", name);
     std::fs::read_to_string(uevent_path)
         .map(|uevent| hidraw_uevent_is_usb_relay(&uevent))
         .unwrap_or(false)
+}
+
+/// Scan `/dev/hidraw*` and return all LCUS USB HID relay device paths, sorted.
+#[cfg(unix)]
+pub(crate) fn discover_usb_relay_hidraw_devices() -> Vec<String> {
+    let mut relays = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/dev") else {
+        return relays;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with("hidraw") && is_usb_relay_hidraw(&name_str) {
+            relays.push(format!("/dev/{}", name_str));
+        }
+    }
+    relays.sort();
+    relays
+}
+
+#[cfg(not(unix))]
+pub(crate) fn discover_usb_relay_hidraw_devices() -> Vec<String> {
+    Vec::new()
 }
 
 /// Discover available ATX devices on the system

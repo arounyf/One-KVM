@@ -7,6 +7,7 @@ pub struct DeviceList {
     pub audio: Vec<AudioDevice>,
     pub udc: Vec<UdcDevice>,
     pub extensions: ExtensionsAvailability,
+    pub loopout_supported: bool,
 }
 
 #[derive(Serialize)]
@@ -25,6 +26,8 @@ pub struct VideoDevice {
     pub has_signal: bool,
     pub control_mode: crate::video::device::VideoControlMode,
     pub input_status: crate::video::device::VideoInputStatus,
+    pub bridge_kind: Option<String>,
+    pub edid_supported: bool,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +108,8 @@ pub async fn list_devices(State(state): State<Arc<AppState>>) -> Json<DeviceList
                 // Extract USB bus from bus_info (e.g., "usb-0000:00:14.0-1" -> "1")
                 // or "usb-xhci-hcd.0-1.2" -> "1.2"
                 let usb_bus = extract_usb_bus_from_bus_info(&d.bus_info);
+                let edid_supported =
+                    crate::video::edid::supported_for_device(&d.path, d.bridge_kind.as_deref());
                 VideoDevice {
                     path: d.path.to_string_lossy().to_string(),
                     name: d.name,
@@ -130,6 +135,8 @@ pub async fn list_devices(State(state): State<Arc<AppState>>) -> Json<DeviceList
                     has_signal: d.has_signal,
                     control_mode: d.control_mode,
                     input_status: d.input_status,
+                    bridge_kind: d.bridge_kind,
+                    edid_supported,
                 }
             })
             .collect(),
@@ -187,6 +194,7 @@ pub async fn list_devices(State(state): State<Arc<AppState>>) -> Json<DeviceList
             ttyd_available,
             rustdesk_available: platform.rustdesk.available,
         },
+        loopout_supported: crate::video::loopout::output_supported(),
     })
 }
 

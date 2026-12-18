@@ -682,13 +682,13 @@ impl SharedVideoPipeline {
     pub fn subscribe(&self) -> EncodedVideoFrameReceiver {
         // 帧队列深度。上游写死 1：消费端（WebRTC 发送）稍有抖动，采集线程的
         // try_reserve_owned() 就失败，整帧被丢弃且不编码 —— 帧率恰好减半
-        // （1080p30 实测 15.5fps）。默认 3 可恢复到 29.8fps，可用
-        // ONE_KVM_FRAME_QUEUE 覆盖（1–8）。
+        // （1080p30 实测 15.5fps）。默认 2 控制排队延迟上限（约 33ms@60fps），
+        // 可用 ONE_KVM_FRAME_QUEUE 覆盖（1–8）。
         let depth = std::env::var("ONE_KVM_FRAME_QUEUE")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .map(|v| v.clamp(1, 8))
-            .unwrap_or(3);
+            .unwrap_or(2);
         let (tx, rx) = mpsc::channel(depth);
         if let Some(frame) = self.bootstrap_frame.read().clone() {
             let batch: EncodedBatch = vec![frame].into();
@@ -1553,6 +1553,20 @@ impl SharedVideoPipeline {
                                     _ => {}
                                 }
 
+                                #[cfg(all(target_os = "linux", feature = "rkmpp"))]
+                                if initial_geometry.is_none()
+                                    && dmabuf::eligible(&config)
+                                    && new_stream.supports_rkmpp_dmabuf()
+                                {
+                                    info!(
+                                        "Deferred capture open is RKMPP DMA capable; rebuilding pipeline for zero-copy encode"
+                                    );
+                                    *pipeline.pending_sync_geometry.lock() =
+                                        Some((new_res, new_fmt));
+                                    pipeline.running_flag.store(false, Ordering::Release);
+                                    break;
+                                }
+
                                 if initial_geometry.is_none() {
                                     initial_geometry = Some((new_res, new_fmt));
                                 }
@@ -1602,11 +1616,25 @@ impl SharedVideoPipeline {
                         }
                     }
 
-                    let mut owned = buffer_pool.take(MIN_CAPTURE_FRAME_SIZE);
-                    let next_result = stream
-                        .as_mut()
-                        .expect("stream is Some above")
-                        .next_into(&mut owned);
+                    let fast_loopout = loopout_only
+                        && !pipeline.snapshot_slot.pending()
+                        && stream.as_ref().is_some_and(|s| s.loopout_ready());
+                    let mut owned = if fast_loopout {
+                        Vec::new()
+                    } else {
+                        buffer_pool.take(MIN_CAPTURE_FRAME_SIZE)
+                    };
+                    let next_result = if fast_loopout {
+                        stream
+                            .as_mut()
+                            .expect("stream is Some above")
+                            .next_loopout_only()
+                    } else {
+                        stream
+                            .as_mut()
+                            .expect("stream is Some above")
+                            .next_into(&mut owned)
+                    };
                     let meta = match next_result {
                         Ok(meta) => {
                             consecutive_timeouts = 0;
@@ -1735,6 +1763,18 @@ impl SharedVideoPipeline {
                     };
 
                     let frame_size = meta.bytes_used;
+                    if fast_loopout {
+                        // 环出已经在这帧上翻页；无观众时不做任何像素拷贝/编码
+                        if frame_size >= MIN_CAPTURE_FRAME_SIZE {
+                            pipeline.notify_state(PipelineStateNotification::streaming(
+                                resolution,
+                                pixel_format,
+                                active_fps,
+                            ));
+                        }
+                        buffer_pool.put(owned);
+                        continue;
+                    }
                     if frame_size < MIN_CAPTURE_FRAME_SIZE {
                         continue;
                     }

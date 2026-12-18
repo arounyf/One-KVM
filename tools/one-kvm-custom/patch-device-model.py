@@ -84,7 +84,6 @@ patch(
     t('settingsUi.deviceModel'),
     baseInfo.value?.device_model || baseInfo.value?.model || '—',
   ],
-  [t('settingsUi.hostname'), system.deviceInfo?.hostname || '—'],
 """,
         )
     ],

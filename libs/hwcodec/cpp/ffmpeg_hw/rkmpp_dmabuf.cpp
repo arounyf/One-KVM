@@ -42,6 +42,7 @@ struct RkmppDmaEncoder {
     int width = 0, height = 0, stride = 0;
     MppFrameFormat format = MPP_FMT_YUV420SP;
     bool jpeg = false;
+    bool full_range = false;
     MppCtx decoder = nullptr;
     MppApi *dec_api = nullptr;
     MppBufferGroup decoded_group = nullptr;
@@ -98,7 +99,7 @@ extern "C" int rkmpp_dma_reconfigure(RkmppDmaEncoder *e, int kbps, int gop) {
 
 extern "C" RkmppDmaEncoder *rkmpp_dma_new(
     int width, int height, int stride, int format, int codec, int fps,
-    int kbps, int gop, const int *fds, const size_t *sizes, size_t count) {
+    int kbps, int gop, int full_range, const int *fds, const size_t *sizes, size_t count) {
     if (width <= 0 || height <= 0 || width > 8192 || height > 8192 ||
         (width & 1) || (height & 1) || format < 0 || format > 4 ||
         codec < 0 || codec > 1 || fps <= 0 || fps > 240 ||
@@ -110,6 +111,7 @@ extern "C" RkmppDmaEncoder *rkmpp_dma_new(
     if (!e) { fail("allocate DMA encoder", -1); return nullptr; }
     e->width = width; e->height = height; e->stride = stride; e->count = count;
     e->jpeg = format == 4;
+    e->full_range = full_range != 0;
     if (e->jpeg) e->stride = stride = (width + 15) & ~15;
     const int vstride = e->jpeg ? (height + 15) & ~15 : height;
     e->format = format == 3 ? MPP_FMT_RGB888 : format == 2 ? MPP_FMT_YUV422_YUYV : format == 1 ? MPP_FMT_BGR888 : MPP_FMT_YUV420SP;
@@ -137,6 +139,19 @@ extern "C" RkmppDmaEncoder *rkmpp_dma_new(
         !set_cfg(e, "rc:fps_out_num", fps) || !set_cfg(e, "rc:fps_out_denorm", 1) ||
         !set_cfg(e, "codec:type", codec ? MPP_VIDEO_CodingHEVC : MPP_VIDEO_CodingAVC)) {
         delete e; return nullptr;
+    }
+    if (e->full_range) {
+        // The capture buffer carries full-range BT.709 YUV (e.g. rkcif from
+        // RK628). Signal that in VUI so browsers/decoders do not expand
+        // limited-range values and clip highlights.
+        if (!set_cfg(e, "prep:range", MPP_FRAME_RANGE_JPEG) ||
+            !set_cfg(e, "prep:range_out", MPP_FRAME_RANGE_JPEG) ||
+            !set_cfg(e, "prep:colorspace", MPP_FRAME_SPC_BT709) ||
+            !set_cfg(e, "prep:colorprim", MPP_FRAME_PRI_BT709) ||
+            !set_cfg(e, "prep:colortrc", MPP_FRAME_TRC_BT709) ||
+            !set_cfg(e, codec ? "h265:vui_en" : "h264:vui_en", 1)) {
+            delete e; return nullptr;
+        }
     }
     // High profile + CABAC + 8x8: better compression at the same bitrate.
     // Modern browsers all support H.264 High profile.
@@ -302,6 +317,12 @@ extern "C" int rkmpp_dma_encode(RkmppDmaEncoder *e, size_t index, size_t bytes_u
         mpp_frame_set_hor_stride(frame, e->stride); mpp_frame_set_ver_stride(frame, e->height);
         mpp_frame_set_fmt(frame, e->format);
         mpp_frame_set_buffer(frame, e->buffers[index]);
+        if (e->full_range) {
+            mpp_frame_set_color_range(frame, MPP_FRAME_RANGE_JPEG);
+            mpp_frame_set_colorspace(frame, MPP_FRAME_SPC_BT709);
+            mpp_frame_set_color_primaries(frame, MPP_FRAME_PRI_BT709);
+            mpp_frame_set_color_trc(frame, MPP_FRAME_TRC_BT709);
+        }
     }
     mpp_frame_set_pts(frame, pts_us);
     ret = e->api->encode_put_frame(e->ctx, frame);
@@ -319,7 +340,7 @@ extern "C" int rkmpp_dma_encode(RkmppDmaEncoder *e, size_t index, size_t bytes_u
 }
 extern "C" void rkmpp_dma_free(RkmppDmaEncoder *e) { delete e; }
 #else
-extern "C" RkmppDmaEncoder *rkmpp_dma_new(int,int,int,int,int,int,int,int,const int*,const size_t*,size_t) {
+extern "C" RkmppDmaEncoder *rkmpp_dma_new(int,int,int,int,int,int,int,int,int,const int*,const size_t*,size_t) {
     fail("RKMPP DMA support not built", -1); return nullptr;
 }
 extern "C" int rkmpp_dma_encode(RkmppDmaEncoder*,size_t,size_t,int,int64_t,int,const uint8_t**,size_t*) { return -1; }

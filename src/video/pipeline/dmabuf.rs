@@ -18,15 +18,25 @@ pub(super) fn eligible(config: &SharedVideoPipelineConfig) -> bool {
         return false;
     }
     let registry = EncoderRegistry::global();
-    let selected = match config.encoder_backend {
-        Some(backend) => registry.encoder_with_backend(config.output_codec, backend),
-        None => registry.best_available_encoder(config.output_codec),
-    };
-    rkmpp_dma_eligible(
-        selected.map(|e| e.backend),
-        config.output_codec,
-        config.input_format,
-    )
+    let rkmpp_allowed =
+        config.encoder_backend.is_none() || config.encoder_backend == Some(EncoderBackend::Rkmpp);
+    let rkmpp_available = registry
+        .encoder_with_backend(config.output_codec, EncoderBackend::Rkmpp)
+        .is_some();
+    rkmpp_allowed
+        && rkmpp_available
+        && matches!(
+            config.output_codec,
+            VideoEncoderType::H264 | VideoEncoderType::H265
+        )
+        && matches!(
+            config.input_format,
+            PixelFormat::Bgr24
+                | PixelFormat::Nv12
+                | PixelFormat::Yuyv
+                | PixelFormat::Rgb24
+                | PixelFormat::Mjpeg
+        )
 }
 
 pub(super) fn prepare(
@@ -53,6 +63,7 @@ pub(super) fn prepare(
             fps: config.fps,
             bitrate_kbps: config.bitrate_kbps(),
             gop: config.gop_size().max(1),
+            full_range: stream.full_range(),
         },
         buffers,
     )
@@ -157,7 +168,9 @@ fn run(
     let errors = LogThrottler::with_secs(5);
 
     while pipeline.running_flag.load(Ordering::Acquire) {
-        if pipeline.subscriber_count() == 0 {
+        let subscriber_count = pipeline.subscriber_count();
+        let loopout_only = subscriber_count == 0 && crate::video::loopout::enabled();
+        if subscriber_count == 0 && !loopout_only {
             if idle_since.get_or_insert_with(Instant::now).elapsed()
                 >= Duration::from_secs(AUTO_STOP_GRACE_PERIOD_SECS)
             {

@@ -562,8 +562,19 @@ fn current_version_for_update() -> String {
 
 
 fn read_local_base_manifest() -> Option<LocalBaseManifest> {
-    let text = std::fs::read_to_string("/usr/lib/one-kvm/base.json").ok()?;
-    serde_json::from_str::<LocalBaseManifest>(&text).ok()
+    // 新底包规范路径优先；兼容旧底包的 /usr/lib/one-kvm/base.json
+    for path in [
+        "/usr/lib/firmware/base.json",
+        "/usr/lib/one-kvm/base.json",
+        "/etc/one-kvm-base.json",
+    ] {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Ok(manifest) = serde_json::from_str::<LocalBaseManifest>(&text) {
+                return Some(manifest);
+            }
+        }
+    }
+    None
 }
 
 fn read_kernel_release() -> String {

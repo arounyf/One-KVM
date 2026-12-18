@@ -293,9 +293,12 @@ impl OtgService {
     ) -> Result<()> {
         if !self.recovery_checked.load(Ordering::SeqCst) {
             if let Err(error) = NetworkBridgeRuntime::recover_stale_transaction() {
-                let message = format!("Failed to recover stale OTG network transaction: {error}");
-                self.mark_degraded(message.clone()).await;
-                return Err(AppError::Config(message));
+                // Recovery depends on the uplink being present (carrier/NM may
+                // still be coming up during boot). Do not abort gadget setup:
+                // the reconcile below retries the bridge and can keep HID alive.
+                warn!(
+                    "Failed to recover stale OTG network transaction, continuing startup: {error}"
+                );
             }
             self.recovery_checked.store(true, Ordering::SeqCst);
         }
@@ -308,8 +311,25 @@ impl OtgService {
             state.health = OtgRuntimeHealth::Applying;
             state.error = None;
         }
-        if let Err(error) = self.apply_desired_state(desired).await {
+        if let Err(error) = self.apply_desired_state(desired.clone()).await {
             warn!("OTG apply failed, restoring previous desired state: {error}");
+            let previous_empty = !previous.hid_enabled()
+                && !previous.msd_enabled
+                && !previous.network_enabled()
+                && !previous.uac.enabled;
+            // Boot-time network bridges depend on external NetworkManager state.
+            // If the bridge cannot be activated yet, keep the HID/MSD/UAC gadget
+            // alive without the network function instead of deleting the whole
+            // gadget and leaving the KVM without keyboard/mouse.
+            if previous_empty && desired.network_enabled() && desired.hid_enabled() {
+                let mut fallback = desired.clone();
+                fallback.network.enabled = false;
+                warn!("Retrying OTG apply without the network bridge so HID stays available");
+                if let Ok(()) = self.apply_desired_state(fallback).await {
+                    self.mark_degraded(error.to_string()).await;
+                    return Err(error);
+                }
+            }
             self.mark_degraded(error.to_string()).await;
             return match self.apply_desired_state(previous).await {
                 Ok(()) => {

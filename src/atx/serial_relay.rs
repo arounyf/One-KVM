@@ -1,11 +1,13 @@
 use async_trait::async_trait;
 use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::sleep;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
+use super::is_auto_device;
 use super::traits::{validate_serial_config, AtxKeyBackend, SharedSerialHandle};
 use super::types::{AtxKeyConfig, LCUS_RELAY_MAX_CHANNEL};
 use crate::error::{AppError, Result};
@@ -33,11 +35,60 @@ impl SerialRelayBackend {
         }
     }
 
-    pub fn open_shared_serial(device: &str, baud_rate: u32) -> Result<SharedSerialHandle> {
-        let port = serialport::new(device, baud_rate)
+    /// Resolve the serial device path.
+    ///
+    /// With `auto` configured (or when the configured path no longer exists, e.g.
+    /// after the USB relay was moved to another port), pick the first available
+    /// USB serial port.
+    pub fn resolve_serial_device(configured: &str) -> Result<String> {
+        let trimmed = configured.trim();
+        if !is_auto_device(trimmed) && !trimmed.is_empty() && Path::new(trimmed).exists() {
+            return Ok(trimmed.to_string());
+        }
+
+        if !is_auto_device(trimmed) && !trimmed.is_empty() {
+            warn!(
+                "Configured LCUS serial relay device {} unavailable, auto-detecting",
+                trimmed
+            );
+        }
+
+        let mut candidates: Vec<String> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir("/dev") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str.starts_with("ttyUSB") || name_str.starts_with("ttyACM") {
+                    candidates.push(format!("/dev/{}", name_str));
+                }
+            }
+        }
+        if candidates.is_empty() {
+            candidates = crate::utils::list_serial_ports()
+                .into_iter()
+                .filter(|p| p.starts_with("/dev/ttyUSB") || p.starts_with("/dev/ttyACM"))
+                .collect();
+        }
+        candidates.sort();
+
+        candidates.first().cloned().ok_or_else(|| {
+            AppError::Internal(format!(
+                "LCUS serial relay device not found (configured: {})",
+                configured
+            ))
+        })
+    }
+
+    fn open_port(device: &str, baud_rate: u32) -> Result<Box<dyn serialport::SerialPort>> {
+        serialport::new(device, baud_rate)
             .timeout(Duration::from_millis(100))
             .open()
-            .map_err(|e| AppError::Internal(format!("Serial port open failed: {}", e)))?;
+            .map_err(|e| AppError::Internal(format!("Serial port open failed ({}): {}", device, e)))
+    }
+
+    pub fn open_shared_serial(device: &str, baud_rate: u32) -> Result<SharedSerialHandle> {
+        let resolved = Self::resolve_serial_device(device)?;
+        let port = Self::open_port(&resolved, baud_rate)?;
         Ok(Arc::new(Mutex::new(port)))
     }
 
@@ -71,10 +122,30 @@ impl SerialRelayBackend {
             .ok_or_else(|| AppError::Internal("LCUS serial relay not initialized".to_string()))?;
         let mut port = serial_handle.lock().unwrap();
 
+        if let Err(e) = port.write_all(&cmd).and_then(|_| port.flush()) {
+            warn!(
+                "LCUS serial relay write failed on {}, re-detecting device: {}",
+                self.config.device, e
+            );
+        } else {
+            return Ok(());
+        }
+
+        // The relay may have been unplugged/replugged and got a new tty path.
+        // Re-detect the device, replace the port in place (shared by all
+        // executors), and retry once.
+        let path = Self::resolve_serial_device(&self.config.device)?;
+        let new_port = Self::open_port(&path, self.config.baud_rate)?;
+        *port = new_port;
         port.write_all(&cmd)
-            .map_err(|e| AppError::Internal(format!("LCUS serial relay write failed: {}", e)))?;
-        port.flush()
-            .map_err(|e| AppError::Internal(format!("LCUS serial relay flush failed: {}", e)))?;
+            .and_then(|_| port.flush())
+            .map_err(|e| {
+                AppError::Internal(format!(
+                    "LCUS serial relay write failed after reconnect to {}: {}",
+                    path, e
+                ))
+            })?;
+        info!("LCUS serial relay reconnected on {}", path);
 
         Ok(())
     }

@@ -1,21 +1,28 @@
 use async_trait::async_trait;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::time::sleep;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use super::traits::AtxKeyBackend;
 use super::types::{AtxKeyConfig, LCUS_RELAY_MAX_CHANNEL};
+use super::{discover_usb_relay_hidraw_devices, is_auto_device, is_usb_relay_hidraw};
 use crate::error::{AppError, Result};
 
 const LCUS_RELAY_COMMAND_LEN: usize = 4;
 
+struct OpenDevice {
+    path: String,
+    file: File,
+}
+
 pub struct HidrawLinuxRelayBackend {
     config: AtxKeyConfig,
-    handle: Mutex<Option<File>>,
+    handle: Mutex<Option<OpenDevice>>,
     initialized: AtomicBool,
 }
 
@@ -43,7 +50,60 @@ impl HidrawLinuxRelayBackend {
         Ok(())
     }
 
-    fn send_command(&self, on: bool) -> Result<()> {
+    /// Resolve the hidraw device path.
+    ///
+    /// When `auto` is configured — or when the configured path is missing or no
+    /// longer points at an LCUS relay (e.g. after the relay was moved to another
+    /// USB port) — scan `/sys/class/hidraw` for the relay instead.
+    fn resolve_device_path(configured: &str) -> Result<String> {
+        let trimmed = configured.trim();
+        if !is_auto_device(trimmed) && !trimmed.is_empty() && Path::new(trimmed).exists() {
+            let name = Path::new(trimmed)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if is_usb_relay_hidraw(name) {
+                return Ok(trimmed.to_string());
+            }
+            warn!(
+                "Configured LCUS HID relay device {} is not an LCUS relay, auto-detecting",
+                trimmed
+            );
+        }
+
+        let discovered = discover_usb_relay_hidraw_devices();
+        if let Some(path) = discovered.first() {
+            if !is_auto_device(trimmed) && !trimmed.is_empty() && path != trimmed {
+                warn!(
+                    "Configured LCUS HID relay device {} unavailable, auto-detected {}",
+                    trimmed, path
+                );
+            }
+            return Ok(path.clone());
+        }
+
+        Err(AppError::Internal(format!(
+            "LCUS HID relay device not found (configured: {})",
+            configured
+        )))
+    }
+
+    fn open_device(&self) -> Result<OpenDevice> {
+        let path = Self::resolve_device_path(&self.config.device)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| {
+                AppError::Internal(format!(
+                    "LCUS HID relay device open failed ({}): {}",
+                    path, e
+                ))
+            })?;
+        Ok(OpenDevice { path, file })
+    }
+
+    fn channel(&self) -> Result<u8> {
         let channel = u8::try_from(self.config.pin).map_err(|_| {
             AppError::Config(format!(
                 "LCUS HID relay channel {} exceeds max {}",
@@ -61,20 +121,54 @@ impl HidrawLinuxRelayBackend {
                 LCUS_RELAY_MAX_CHANNEL
             )));
         }
+        Ok(channel)
+    }
 
+    fn write_to_device(device: &mut OpenDevice, cmd: &[u8]) -> std::io::Result<()> {
+        device.file.write_all(cmd)?;
+        device.file.flush()
+    }
+
+    fn send_command(&self, on: bool) -> Result<()> {
+        let channel = self.channel()?;
         let cmd = Self::build_command(channel, on);
         let mut guard = self.handle.lock().unwrap();
-        let device = guard
-            .as_mut()
-            .ok_or_else(|| AppError::Internal("LCUS HID relay not initialized".to_string()))?;
 
-        device
-            .write_all(&cmd)
-            .map_err(|e| AppError::Internal(format!("LCUS HID relay write failed: {}", e)))?;
-        device
-            .flush()
-            .map_err(|e| AppError::Internal(format!("LCUS HID relay flush failed: {}", e)))?;
+        let first_error = match guard.as_mut() {
+            Some(device) => match Self::write_to_device(device, &cmd) {
+                Ok(()) => return Ok(()),
+                Err(e) => e,
+            },
+            None => {
+                return Err(AppError::Internal(
+                    "LCUS HID relay not initialized".to_string(),
+                ))
+            }
+        };
 
+        // The relay may have been unplugged/replugged and got a new hidraw path.
+        // Drop the stale handle, re-detect the device, and retry once.
+        warn!(
+            "LCUS HID relay write failed on {}, re-detecting device: {}",
+            guard.as_ref().map(|d| d.path.as_str()).unwrap_or("?"),
+            first_error
+        );
+        *guard = None;
+
+        let mut device = self.open_device().map_err(|e| {
+            AppError::Internal(format!(
+                "LCUS HID relay write failed: {}; reconnect failed: {}",
+                first_error, e
+            ))
+        })?;
+        Self::write_to_device(&mut device, &cmd).map_err(|e| {
+            AppError::Internal(format!(
+                "LCUS HID relay write failed after reconnect to {}: {}",
+                device.path, e
+            ))
+        })?;
+        info!("LCUS HID relay reconnected on {}", device.path);
+        *guard = Some(device);
         Ok(())
     }
 
@@ -95,19 +189,15 @@ impl AtxKeyBackend for HidrawLinuxRelayBackend {
             self.config.device, self.config.pin
         );
 
-        let device = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&self.config.device)
-            .map_err(|e| AppError::Internal(format!("LCUS HID relay device open failed: {}", e)))?;
-
+        let device = self.open_device()?;
+        let path = device.path.clone();
         *self.handle.lock().unwrap() = Some(device);
         self.send_command(false)?;
         self.initialized.store(true, Ordering::Relaxed);
 
         debug!(
-            "LCUS HID relay channel {} configured successfully",
-            self.config.pin
+            "LCUS HID relay channel {} configured successfully on {}",
+            self.config.pin, path
         );
         Ok(())
     }

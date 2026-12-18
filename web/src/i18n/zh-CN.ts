@@ -859,6 +859,7 @@ export default {
     atxDriverUsbRelay: 'USB LCUS HID继电器',
     atxDriverSerial: 'USB LCUS 串口继电器',
     atxDevice: '设备',
+    atxDeviceAuto: '自动检测',
     atxGpioChip: 'GPIO 芯片',
     atxPin: 'GPIO 引脚',
     atxChannel: '继电器通道',

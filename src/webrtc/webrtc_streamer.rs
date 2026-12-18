@@ -322,6 +322,11 @@ impl WebRtcStreamer {
         };
 
         if sessions_to_reconnect.is_empty() {
+            // Keep the loop-out-only pipeline alive across a capture/pipeline
+            // rebuild (e.g. deferred signal open switching to zero-copy DMA).
+            if crate::video::loopout::enabled() {
+                self.ensure_video_pipeline().await?;
+            }
             return Ok(0);
         }
 

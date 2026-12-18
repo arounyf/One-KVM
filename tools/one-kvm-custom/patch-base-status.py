@@ -1,6 +1,6 @@
 """给 one-kvm 增加底包版本检测。
 
-- Rust：读取 /usr/lib/one-kvm/base.json，拉取 /v1/base.json，提供 /api/update/base
+- Rust：读取 /usr/lib/firmware/base.json（回退 /usr/lib/one-kvm/base.json），提供 /api/update/base
 - 前端：设置页显示当前底包 / 最新底包 / 状态
 - 不自动刷底包，只做展示
 """
@@ -175,7 +175,7 @@ RUST_METHODS = '''
 
 RUST_HELPERS = '''
 fn read_local_base_manifest() -> Option<(LocalBaseManifest, &'static str)> {
-    for path in ["/usr/lib/one-kvm/base.json", "/etc/one-kvm-base.json"] {
+    for path in ["/usr/lib/firmware/base.json", "/usr/lib/one-kvm/base.json", "/etc/one-kvm-base.json"] {
         if let Ok(text) = std::fs::read_to_string(path) {
             if let Ok(manifest) = serde_json::from_str::<LocalBaseManifest>(&text) {
                 return Some((manifest, "manifest"));

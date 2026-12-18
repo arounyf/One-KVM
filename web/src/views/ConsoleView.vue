@@ -277,7 +277,7 @@ const TOUCH_DOUBLE_TAP_DISTANCE_PX = 24
 let touchPointer: TouchPointerState | null = null
 let pendingTouchTap: PendingTouchTap | null = null
 
-const DEFAULT_MOUSE_MOVE_SEND_INTERVAL_MS = 16
+const DEFAULT_MOUSE_MOVE_SEND_INTERVAL_MS = 8
 let mouseMoveSendIntervalMs = DEFAULT_MOUSE_MOVE_SEND_INTERVAL_MS
 let mouseFlushTimer: ReturnType<typeof setTimeout> | null = null
 let lastMouseMoveSendTime = 0

@@ -717,19 +717,25 @@ function openPreviewUrl() {
   window.open(previewAccessUrl.value, '_blank', 'noopener,noreferrer')
 }
 
-const devices = ref<Pick<DeviceList, 'video' | 'serial' | 'audio' | 'udc'>>({
+const devices = ref<
+  Pick<DeviceList, 'video' | 'serial' | 'audio' | 'udc' | 'loopout_supported'>
+>({
   video: [],
   serial: [],
   audio: [],
   udc: [],
+  loopout_supported: false,
 })
 
+const defaultEdidPreset = edidPresets.find((preset) => preset.id === 'one-kvm-1080p')
+const defaultEdidHex = defaultEdidPreset?.hex ?? ''
+const edidPresetOptions = edidPresets.filter((preset) => preset.id !== 'one-kvm-1080p')
 const videoEdidChoice = ref<string>('default')
 function onEdidChoiceChange(value: unknown) {
   const choice = String(value ?? '')
   videoEdidChoice.value = choice
   if (choice === 'default') {
-    config.value.video_edid = ''
+    config.value.video_edid = defaultEdidHex
   } else if (choice !== 'custom') {
     config.value.video_edid = edidPresets.find((preset) => preset.id === choice)?.hex ?? ''
   }
@@ -1404,6 +1410,9 @@ const {
   refreshingInputStatus,
 } = videoConfiguration
 
+// EDID 注入目前只支持 RK628（后端按采集硬件返回 edid_supported，后续可扩展其它桥接芯片）
+const edidSupported = computed(() => selectedDevice.value?.edid_supported === true)
+
 const availableFormatOptions = computed(() => {
   return availableFormats.value.map((format) => {
     const state = getVideoFormatState(format.format, 'config', config.value.encoder_backend)
@@ -1518,7 +1527,7 @@ async function saveVideoCard(card: 'capture' | 'encoder' | 'connection') {
         isSourceFollowing.value
           ? {
               device: config.value.video_device || undefined,
-              edid: config.value.video_edid,
+              ...(edidSupported.value ? { edid: config.value.video_edid } : {}),
               loop_out_enabled: config.value.video_loop_out,
             }
           : {
@@ -1527,7 +1536,7 @@ async function saveVideoCard(card: 'capture' | 'encoder' | 'connection') {
               width: config.value.video_width,
               height: config.value.video_height,
               fps: toConfigFps(config.value.video_fps),
-              edid: config.value.video_edid,
+              ...(edidSupported.value ? { edid: config.value.video_edid } : {}),
               loop_out_enabled: config.value.video_loop_out,
             },
       )
@@ -1699,11 +1708,13 @@ async function loadConfig() {
     ])
 
     const savedEdid = (video.edid || '').toLowerCase()
+    const defaultEdidLower = defaultEdidHex.toLowerCase()
+    const isDefaultEdid = !savedEdid || (!!defaultEdidLower && savedEdid === defaultEdidLower)
     const savedPreset = edidPresets.find((preset) => preset.hex.toLowerCase() === savedEdid)
-    videoEdidChoice.value = !savedEdid ? 'default' : savedPreset ? savedPreset.id : 'custom'
+    videoEdidChoice.value = isDefaultEdid ? 'default' : savedPreset ? savedPreset.id : 'custom'
     config.value = {
       video_device: video.device || '',
-      video_edid: video.edid || '',
+      video_edid: isDefaultEdid ? defaultEdidHex : video.edid || '',
       video_format: video.format || '',
       video_width: video.width || 1920,
       video_height: video.height || 1080,
@@ -2978,11 +2989,14 @@ watch(isWindows, () => {
                   @update:fps="config.video_fps = $event"
                   @refresh="refreshInputStatus"
                 />
-                <div class="flex items-center gap-6 border-t border-border/60 pt-4">
+                <div
+                  v-if="devices.loopout_supported"
+                  class="flex items-center gap-6 border-t border-border/60 pt-4"
+                >
                   <Label for="video-loop-out" class="w-[180px] shrink-0">{{ t('settingsUi.loopOut') }}</Label>
                   <Switch id="video-loop-out" v-model="config.video_loop_out" />
                 </div>
-                <div class="flex items-start gap-6 border-t border-border/60 pt-4">
+                <div v-if="edidSupported" class="flex items-start gap-6 border-t border-border/60 pt-4">
                   <Label for="video-edid" class="w-[180px] shrink-0 pt-2">{{ t('settingsUi.edid') }}</Label>
                   <div class="min-w-0 flex-1 space-y-2">
                     <Select :model-value="videoEdidChoice" @update:model-value="onEdidChoiceChange">
@@ -2991,7 +3005,7 @@ watch(isWindows, () => {
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="default">{{ t('settingsUi.edidDefault') }}</SelectItem>
-                        <SelectItem v-for="preset in edidPresets" :key="preset.id" :value="preset.id">
+                        <SelectItem v-for="preset in edidPresetOptions" :key="preset.id" :value="preset.id">
                           {{ preset.name }}
                         </SelectItem>
                         <SelectItem value="custom">{{ t('settingsUi.edidCustom') }}</SelectItem>
@@ -4422,6 +4436,11 @@ watch(isWindows, () => {
                         <SelectItem :value="EMPTY_SELECT_VALUE">{{
                           t('settings.selectDevice')
                         }}</SelectItem>
+                        <SelectItem
+                          v-if="['usbrelay', 'serial'].includes(atxConfig.driver)"
+                          value="auto"
+                          >{{ t('settings.atxDeviceAuto') }}</SelectItem
+                        >
                         <SelectItem
                           v-for="dev in getAtxDevicesForDriver(atxConfig.driver)"
                           :key="dev"

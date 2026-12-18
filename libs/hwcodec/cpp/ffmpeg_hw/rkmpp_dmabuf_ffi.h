@@ -10,7 +10,7 @@ typedef struct RkmppDmaEncoder RkmppDmaEncoder;
 // format: 0=NV12, 1=BGR24, 2=YUYV, 3=RGB24 (byte stride), 4=MJPEG (stride ignored).
 // codec: 0=H264, 1=HEVC. MJPEG is decoded to hardware NV12, then encoded.
 RkmppDmaEncoder *rkmpp_dma_new(int width, int height, int stride, int format,
-                              int codec, int fps, int kbps, int gop,
+                              int codec, int fps, int kbps, int gop, int full_range,
                               const int *fds, const size_t *sizes, size_t count);
 // Synchronous input-completion boundary. On failure the encoder is destroyed
 // internally BEFORE returning, so it cannot keep reading the capture buffer.

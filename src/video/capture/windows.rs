@@ -136,6 +136,16 @@ impl CaptureStream {
         }
     }
 
+    /// Windows 直连采集没有环出引擎。
+    pub fn loopout_ready(&self) -> bool {
+        false
+    }
+
+    pub fn next_loopout_only(&mut self) -> std::result::Result<CaptureMeta, CaptureReadError> {
+        let mut dst = Vec::new();
+        self.next_into(&mut dst)
+    }
+
     pub fn probe_bridge_signal_with_timeout(&self, _limit: Duration) -> Option<ProbeResult> {
         None
     }

@@ -20,7 +20,7 @@ export const settingsUiZh = {
   loopOutHelp:
     '把 HDMI IN 的画面直接输出到 HDMI OUT（本地显示），与远程 KVM 同时工作。',
   edid: 'EDID',
-  edidDefault: '默认（DELL D2721H 1080p60）',
+  edidDefault: 'One-KVM 1080p60hz（默认）',
   edidCustom: '自定义 EDID（hex）',
   edidPlaceholder: '粘贴 256 字节 EDID 的 512 位 hex；留空表示使用默认',
   edidHelp:
@@ -47,7 +47,7 @@ export const settingsUiZh = {
   hostname: '主机名',
   buildDate: '构建日期',
   deviceModel: '设备型号',
-  forkBuild: 'FORK',
+  forkBuild: 'runyf',
   forkBuildHint: '非官方分支构建，包含本地优化',
 
 
@@ -97,7 +97,7 @@ export const settingsUiEn = {
   loopOutHelp:
     'Show the HDMI IN picture on the local HDMI OUT while remote KVM keeps working.',
   edid: 'EDID',
-  edidDefault: 'Default (DELL D2721H 1080p60)',
+  edidDefault: 'One-KVM 1080p60hz (Default)',
   edidCustom: 'Custom EDID (hex)',
   edidPlaceholder: 'Paste 512 hex chars (256-byte EDID); leave empty for default',
   edidHelp:
@@ -124,7 +124,7 @@ export const settingsUiEn = {
   hostname: 'Hostname',
   buildDate: 'Build Date',
   deviceModel: 'Device Model',
-  forkBuild: 'FORK',
+  forkBuild: 'runyf',
   forkBuildHint: 'Unofficial fork build with local optimizations',
 
 

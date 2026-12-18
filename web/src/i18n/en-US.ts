@@ -860,6 +860,7 @@ export default {
     atxDriverUsbRelay: 'USB LCUS HID Relay',
     atxDriverSerial: 'USB LCUS Serial Relay',
     atxDevice: 'Device',
+    atxDeviceAuto: 'Auto-detect',
     atxGpioChip: 'GPIO Chip',
     atxPin: 'GPIO Pin',
     atxChannel: 'Relay Channel',
