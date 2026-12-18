@@ -1,0 +1,9 @@
+新增原生 HDMI RX（rk_hdmirx）运行时 EDID 读写，可按采集设备应用 EDID
+EDID 预设更新：One-KVM 1080p60hz / 2k60hz / 4k60hz、TF2421、DELL 1080p60hz
+环出支持零拷贝 DMA-BUF 输出，兼容 RK3566 与 RK3588，修复切流时环出管线中断
+OTG 网络桥接：重启/异常后自动恢复原上行网络并清理残留配置，avahi 允许桥接接口
+ATX USB HID / 串口继电器支持自动检测设备，掉线重连后自动切换到新设备
+控制台鼠标移动上报间隔调整为 8ms，WebRTC 启用低延迟视频接收
+WebRTC HID 输入事件按到达顺序处理，避免高负载下输入乱序
+固件底包信息兼容新路径 /usr/lib/firmware/base.json
+界面：FORK 徽标改为 runyf，EDID 选项按设备支持情况显示
