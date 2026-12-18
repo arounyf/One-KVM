@@ -65,7 +65,7 @@ EOF
 
 sed -i "s/^Version: .*/Version: ${VERSION}/" "$WORK/DEBIAN/control"
 rm -f "$OUT_DEB"
-dpkg-deb --build "$WORK" "$OUT_DEB" > /dev/null
+dpkg-deb --root-owner-group --build "$WORK" "$OUT_DEB" > /dev/null
 rm -rf "$WORK"
 
 echo "产出: $OUT_DEB"

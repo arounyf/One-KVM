@@ -148,7 +148,7 @@ Description: A open and lightweight IP-KVM solution
 EOF
 
     # Build deb directly on host
-    dpkg-deb --build "$PKG_DIR" "$DEB_PATH"
+    dpkg-deb --root-owner-group --build "$PKG_DIR" "$DEB_PATH"
 
     rm -rf "$PKG_DIR"
     echo "Created: $DEB_PATH"
