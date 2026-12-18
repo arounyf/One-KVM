@@ -2,6 +2,9 @@ name: Build
 
 on:
   pull_request:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       publish_release:
@@ -154,16 +157,31 @@ jobs:
   release:
     runs-on: ubuntu-22.04
     needs: [deb, windows]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
     timeout-minutes: 30
     permissions:
       contents: write
     steps:
-      - name: Validate release tag
+      - uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
         run: |
-          if [ -z "${{ inputs.release_tag }}" ]; then
+          if [ "${{ github.event_name }}" = "push" ]; then
+            tag="${{ github.ref_name }}"
+          else
+            tag="${{ inputs.release_tag }}"
+          fi
+          if [ -z "$tag" ]; then
             echo "release_tag is required when publish_release is true"
             exit 1
+          fi
+          version="${tag#v}"
+          notes="tools/one-kvm-custom/release-notes/${version}.txt"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ -f "$notes" ]; then
+            echo "notes=$notes" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Download deb artifact
@@ -178,10 +196,24 @@ jobs:
           name: one-kvm-windows-exe
           path: release-artifacts/windows
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release (release notes)
+        if: steps.meta.outputs.notes != ''
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag }}
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: v${{ steps.meta.outputs.version }}
+          body_path: ${{ steps.meta.outputs.notes }}
+          prerelease: true
+          files: |
+            release-artifacts/deb/*.deb
+            release-artifacts/windows/*.exe
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.notes == ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: v${{ steps.meta.outputs.version }}
           prerelease: true
           generate_release_notes: true
           files: |
