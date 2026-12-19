@@ -464,6 +464,8 @@ export default {
     connectionFailed: '连接失败',
     connectionFailedDesc: '无法连接到视频流，请刷新网页或检查设备状态',
     videoRestarting: '视频流正在重启',
+    switchingResolution: '正在切换分辨率…',
+    switchingResolutionHint: '正在重新握手 HDMI 信号，请稍候…',
     streamError: '视频流错误',
     // 四档视频状态（对应后端 StreamStateChanged：streaming / no_signal /
     // device_lost / device_busy）.  `reason` 子键可选，用于在副文案中补充细节。

@@ -229,7 +229,9 @@ function createPeerConnection(iceServers: RTCIceServer[]): RTCPeerConnection {
 
     if (track.kind === 'video') {
       videoTrack.value = track
-      configureLowLatencyVideoReceiver(event.receiver)
+      // Keep the browser's adaptive jitter buffer. Forcing jitterBufferTarget=0
+      // drops late/reordered RTP packets under 2K/4K bitrate bursts, which
+      // corrupts whole H.264 macroblock rows until the next keyframe.
     } else if (track.kind === 'audio') {
       audioTrack.value = track
     }
@@ -263,25 +265,6 @@ function setupDataChannel(channel: RTCDataChannel) {
   }
 
   channel.onmessage = () => {
-  }
-}
-
-function configureLowLatencyVideoReceiver(receiver: RTCRtpReceiver) {
-  try {
-    if (localStorage.getItem('webrtcLowLatency') === '0') return
-  } catch {
-    /* ignore */
-  }
-
-  const lowLatencyReceiver = receiver as unknown as Record<string, unknown>
-  try {
-    if ('jitterBufferTarget' in lowLatencyReceiver) {
-      lowLatencyReceiver.jitterBufferTarget = 0
-    } else if ('playoutDelayHint' in lowLatencyReceiver) {
-      lowLatencyReceiver.playoutDelayHint = 0
-    }
-  } catch (err) {
-    videoDebugLog('Failed to configure low-latency video receiver', { error: err })
   }
 }
 

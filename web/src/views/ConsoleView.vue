@@ -153,8 +153,19 @@ const videoLoading = ref(true)
 const videoError = ref(false)
 const videoErrorMessage = ref('')
 const videoRestarting = ref(false)
+const webrtcElementUsable = ref(false)
 const mjpegFrameReceived = ref(false)
 let recoveryEventHandled = false
+// 当前 WebRTC 接收端实际解码的源分辨率；源端热切分辨率后，Chrome 的
+// 自适应抖动缓冲会把延迟抬高到 50~100ms 并缓慢衰减，只有重建 PeerConnection
+// （相当于只刷新视频会话、不刷新整页）才能立即恢复低延迟。
+let lastWebRTCResolution: { width: number; height: number } | null = null
+// 上一次由后端确认/已重置过的采集分辨率。只在 stream.config_applied 和首次
+// 可用帧时更新；不能用 <video> 当前尺寸做比较，否则源端切换时 <video>
+// 的 resize 事件可能先于 config_applied 把尺寸改成新分辨率，导致漏判。
+let lastAppliedCaptureResolution: { width: number; height: number } | null = null
+let webrtcSourceResetInFlight = false
+let streamRecoveredRebindFallbackTimer: number | null = null
 
 /** From `stream.state_changed`: ok | no_signal | device_lost | device_busy */
 type StreamSignalState = 'ok' | 'no_signal' | 'device_lost' | 'device_busy'
@@ -185,6 +196,15 @@ watch(
     if (state === 'connected') {
       videoLoading.value = false
       videoError.value = false
+    }
+    if (
+      sourceSwitchAwaitingFrame.value
+      && streamSignalState.value === 'ok'
+      && state === 'connected'
+      && width >= 160
+      && height >= 90
+    ) {
+      finishSourceSwitchTransition()
     }
     if (state === 'failed' && useDirectH264.value) {
       console.warn('[h264-direct] failed, falling back to WebRTC')
@@ -932,10 +952,33 @@ const connectProgress = computed<{ current: number; total: number } | null>(() =
 })
 
 function handleWebRTCVideoResize() {
-  if (videoMode.value === 'mjpeg' || streamSignalState.value !== 'ok') return
+  if (videoMode.value === 'mjpeg') return
   const video = webrtcVideoRef.value
   if (!video) return
+  const usable = video.videoWidth >= 160 && video.videoHeight >= 90
+  webrtcElementUsable.value = usable
+  if (!usable || streamSignalState.value !== 'ok') return
+  const nextResolution = { width: video.videoWidth, height: video.videoHeight }
+  if (
+    !webrtcSourceResetInFlight
+    && !useDirectH264.value
+    && lastAppliedCaptureResolution
+    && (lastAppliedCaptureResolution.width !== nextResolution.width
+      || lastAppliedCaptureResolution.height !== nextResolution.height)
+  ) {
+    // 兜底：config_applied 还没到/丢失时，从 <video> 新尺寸发现分辨率变化，
+    // 同样重建 WebRTC 接收端以清掉 Chrome 抖动缓冲残留延迟。
+    lastAppliedCaptureResolution = nextResolution
+    lastWebRTCResolution = nextResolution
+    void resetWebRTCReceiverForSourceChange('video-resize')
+    return
+  }
+  lastWebRTCResolution = nextResolution
+  if (!lastAppliedCaptureResolution) lastAppliedCaptureResolution = nextResolution
   updateVideoSourceSize(video.videoWidth, video.videoHeight)
+  if (sourceSwitchAwaitingFrame.value && video.readyState >= 2) {
+    finishSourceSwitchTransition()
+  }
 }
 
 
@@ -965,30 +1008,60 @@ const MAX_WEBRTC_RECOVERY_ATTEMPTS = 8
 const WEBRTC_RECOVERY_BASE_DELAY = 2000
 
 const frameOverlayUrl = ref<string | null>(null)
+const frameOverlayFading = ref(false)
+let frameOverlayFadeTimer: number | null = null
+
+// 后台滚动保存最近几秒的干净画面快照；源端热切分辨率时用“较早前的快照”
+// 作为过渡背景，避免切换瞬间已经失真的帧被冻结放大显示。
+const cleanFrameSnapshots: Array<{ at: number; url: string }> = []
+let cleanFrameSnapshotTimer: number | null = null
+const CLEAN_FRAME_SNAPSHOT_INTERVAL_MS = 400
+const CLEAN_FRAME_SNAPSHOT_KEEP_MS = 4000
+const CLEAN_FRAME_SNAPSHOT_SAFE_AGE_MS = 900
+
+// 被控机源端切换分辨率时的过渡：保留上一帧 -> 淡出遮罩/旧帧 -> 新画面淡入。
+const sourceSwitchOverlay = ref(false)
+const sourceSwitchAwaitingFrame = ref(false)
+let sourceSwitchFallbackTimer: number | null = null
+const SOURCE_SWITCH_FALLBACK_MS = 5000
+const FRAME_OVERLAY_FADE_MS = 520
 
 function clearFrameOverlay() {
+  if (frameOverlayFadeTimer !== null) {
+    clearTimeout(frameOverlayFadeTimer)
+    frameOverlayFadeTimer = null
+  }
   frameOverlayUrl.value = null
+  frameOverlayFading.value = false
 }
 
-async function captureFrameOverlay() {
+function snapshotCurrentFrame(): string | null {
   try {
     const canvas = document.createElement('canvas')
     const ctx = canvas.getContext('2d')
-    if (!ctx) return
+    if (!ctx) return null
 
     const MAX_WIDTH = 1280
 
     if (videoMode.value === 'mjpeg') {
       const img = videoRef.value
-      if (!img || !img.naturalWidth || !img.naturalHeight) return
+      if (!img || !img.naturalWidth || !img.naturalHeight) return null
 
       const scale = Math.min(1, MAX_WIDTH / img.naturalWidth)
       canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
       canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+    } else if (useDirectH264.value) {
+      const source = h264CanvasRef.value
+      if (!source || !source.width || !source.height) return null
+
+      const scale = Math.min(1, MAX_WIDTH / source.width)
+      canvas.width = Math.max(1, Math.round(source.width * scale))
+      canvas.height = Math.max(1, Math.round(source.height * scale))
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
     } else {
       const video = webrtcVideoRef.value
-      if (!video || !video.videoWidth || !video.videoHeight) return
+      if (!video || !video.videoWidth || !video.videoHeight) return null
 
       const scale = Math.min(1, MAX_WIDTH / video.videoWidth)
       canvas.width = Math.max(1, Math.round(video.videoWidth * scale))
@@ -996,9 +1069,98 @@ async function captureFrameOverlay() {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
     }
 
-    frameOverlayUrl.value = canvas.toDataURL('image/jpeg', 0.7)
+    return canvas.toDataURL('image/jpeg', 0.7)
   } catch {
+    return null
   }
+}
+
+function refreshCleanFrameSnapshot() {
+  if (typeof document !== 'undefined' && document.hidden) return
+  if (streamSignalState.value !== 'ok' || sourceSwitchAwaitingFrame.value) return
+  const url = snapshotCurrentFrame()
+  if (!url) return
+  const now = Date.now()
+  cleanFrameSnapshots.push({ at: now, url })
+  while (cleanFrameSnapshots.length) {
+    const oldest = cleanFrameSnapshots[0]
+    if (!oldest || now - oldest.at <= CLEAN_FRAME_SNAPSHOT_KEEP_MS) break
+    cleanFrameSnapshots.shift()
+  }
+}
+
+function pickCleanFrameOverlayUrl(): string | null {
+  if (!cleanFrameSnapshots.length) return null
+  const now = Date.now()
+  let pick: { at: number; url: string } | null = null
+  for (const snapshot of cleanFrameSnapshots) {
+    if (now - snapshot.at >= CLEAN_FRAME_SNAPSHOT_SAFE_AGE_MS) pick = snapshot
+  }
+  const fallback = cleanFrameSnapshots[0]
+  if (!fallback) return null
+  return (pick ?? fallback).url
+}
+
+function captureFrameOverlay(useHistoricalSnapshot = false): boolean {
+  const url = useHistoricalSnapshot ? pickCleanFrameOverlayUrl() : null
+  const finalUrl = url ?? snapshotCurrentFrame()
+  if (!finalUrl) return false
+  if (frameOverlayFadeTimer !== null) {
+    clearTimeout(frameOverlayFadeTimer)
+    frameOverlayFadeTimer = null
+  }
+  frameOverlayFading.value = false
+  frameOverlayUrl.value = finalUrl
+  return true
+}
+
+function clearSourceSwitchFallbackTimer() {
+  if (sourceSwitchFallbackTimer !== null) {
+    clearTimeout(sourceSwitchFallbackTimer)
+    sourceSwitchFallbackTimer = null
+  }
+}
+
+function beginSourceSwitchTransition() {
+  if (sourceSwitchOverlay.value) return
+  if (!captureFrameOverlay(true)) return
+  sourceSwitchOverlay.value = true
+  sourceSwitchAwaitingFrame.value = true
+  clearSourceSwitchFallbackTimer()
+  sourceSwitchFallbackTimer = window.setTimeout(() => {
+    sourceSwitchFallbackTimer = null
+    if (!sourceSwitchOverlay.value) return
+    if (streamSignalState.value === 'ok') {
+      finishSourceSwitchTransition()
+    } else {
+      sourceSwitchOverlay.value = false
+      sourceSwitchAwaitingFrame.value = false
+      clearFrameOverlay()
+    }
+  }, SOURCE_SWITCH_FALLBACK_MS)
+}
+
+function finishSourceSwitchTransition() {
+  if (!sourceSwitchOverlay.value && !sourceSwitchAwaitingFrame.value) return
+  clearSourceSwitchFallbackTimer()
+  sourceSwitchOverlay.value = false
+  sourceSwitchAwaitingFrame.value = false
+  if (!frameOverlayUrl.value) return
+  frameOverlayFading.value = true
+  if (frameOverlayFadeTimer !== null) clearTimeout(frameOverlayFadeTimer)
+  frameOverlayFadeTimer = window.setTimeout(() => {
+    frameOverlayFadeTimer = null
+    if (frameOverlayFading.value) {
+      frameOverlayUrl.value = null
+      frameOverlayFading.value = false
+    }
+  }, FRAME_OVERLAY_FADE_MS)
+}
+
+function abortSourceSwitchTransition() {
+  clearSourceSwitchFallbackTimer()
+  sourceSwitchOverlay.value = false
+  sourceSwitchAwaitingFrame.value = false
 }
 
 
@@ -1138,6 +1300,9 @@ function handleVideoLoad() {
     if (streamSignalState.value === 'ok' && img && img.naturalWidth && img.naturalHeight) {
       updateVideoSourceSize(img.naturalWidth, img.naturalHeight)
     }
+    if (sourceSwitchAwaitingFrame.value && streamSignalState.value === 'ok') {
+      finishSourceSwitchTransition()
+    }
   }
 
   if (!videoLoading.value) {
@@ -1159,7 +1324,7 @@ function handleVideoLoad() {
   videoRestarting.value = false
   retryCount = 0
   consecutiveErrors = 0
-  clearFrameOverlay()
+  if (!frameOverlayFading.value) clearFrameOverlay()
 
   const container = videoContainerRef.value
   if (container && typeof container.focus === 'function') {
@@ -1321,6 +1486,27 @@ async function stopWebRTCClientActivity() {
   await webrtc.disconnect()
 }
 
+function clearStreamRecoveredRebindFallback() {
+  if (streamRecoveredRebindFallbackTimer !== null) {
+    clearTimeout(streamRecoveredRebindFallbackTimer)
+    streamRecoveredRebindFallbackTimer = null
+  }
+}
+
+function scheduleStreamRecoveredRebindFallback() {
+  clearStreamRecoveredRebindFallback()
+  streamRecoveredRebindFallbackTimer = window.setTimeout(() => {
+    streamRecoveredRebindFallbackTimer = null
+    if (webrtcSourceResetInFlight) return
+    if (videoMode.value === 'mjpeg' || !webrtc.isConnected.value) return
+    if (sourceSwitchAwaitingFrame.value) {
+      void rebindWebRTCVideo().then(() => {
+        videoLoading.value = false
+      })
+    }
+  }, 600)
+}
+
 function handleStreamRecovered(_data: { device: string }) {
   videoDebugLog('Stream recovered event', _data)
   cancelWebRTCRecovery()
@@ -1331,6 +1517,13 @@ function handleStreamRecovered(_data: { device: string }) {
   if (videoMode.value === 'mjpeg') {
     refreshVideo()
   } else if (webrtc.isConnected.value) {
+    if (webrtcSourceResetInFlight) return
+    // 分辨率切换时延后到 stream.config_applied：若分辨率变化会重建
+    // WebRTC 会话重置抖动缓冲；若只是短暂无信号/断线，再复用当前会话。
+    if (sourceSwitchAwaitingFrame.value) {
+      scheduleStreamRecoveredRebindFallback()
+      return
+    }
     void rebindWebRTCVideo().then(() => {
       videoLoading.value = false
     })
@@ -1393,6 +1586,58 @@ function handleStreamConfigChanging(_data: any) {
   backendFps.value = 0
 }
 
+function configAppliedResolution(data: any): { width: number; height: number } | null {
+  const resolution = data?.resolution
+  if (Array.isArray(resolution) && resolution.length >= 2) {
+    const width = Number(resolution[0])
+    const height = Number(resolution[1])
+    if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+      return { width, height }
+    }
+  }
+  return null
+}
+
+async function resetWebRTCReceiverForSourceChange(reason: string) {
+  if (webrtcSourceResetInFlight) return
+  if (videoMode.value === 'mjpeg' || useDirectH264.value) return
+  if (!webrtc.isConnected.value && !webrtc.sessionId.value) return
+
+  webrtcSourceResetInFlight = true
+  videoRestarting.value = true
+  cancelWebRTCRecovery()
+  if (webrtcReconnectTimeout) {
+    clearTimeout(webrtcReconnectTimeout)
+    webrtcReconnectTimeout = null
+  }
+  videoDebugLog('Resetting WebRTC receiver after source resolution change', {
+    reason,
+    previousResolution: lastWebRTCResolution,
+    sessionId: webrtc.sessionId.value,
+  })
+  try {
+    // 保留现有过渡遮罩/旧帧，重建 PeerConnection 后由 rebindWebRTCVideo
+    // 等待新会话首帧再结束过渡；新接收端抖动缓冲从最低延迟重新开始。
+    await webrtc.disconnect()
+    clearStreamRecoveredRebindFallback()
+    const connected = await connectWebRTCSerial(`source-change:${reason}`)
+    if (connected) {
+      await rebindWebRTCVideo()
+      videoLoading.value = false
+      videoError.value = false
+      videoErrorMessage.value = ''
+    } else {
+      scheduleWebRTCRecovery()
+    }
+  } catch (err) {
+    videoDebugLog('WebRTC receiver reset failed', { reason, error: err })
+    scheduleWebRTCRecovery()
+  } finally {
+    webrtcSourceResetInFlight = false
+    videoRestarting.value = false
+  }
+}
+
 async function handleStreamConfigApplied(_data: any) {
   videoDebugLog('Stream config applied event', {
     data: _data,
@@ -1402,13 +1647,56 @@ async function handleStreamConfigApplied(_data: any) {
     webrtcStage: webrtc.connectStage.value,
   })
   consecutiveErrors = 0
+  clearStreamRecoveredRebindFallback()
+
+  const appliedResolution = configAppliedResolution(_data)
+  const previousAppliedResolution =
+    lastAppliedCaptureResolution ?? lastWebRTCResolution
+  const geometryChanged = Boolean(
+    appliedResolution
+    && previousAppliedResolution
+    && (appliedResolution.width !== previousAppliedResolution.width
+      || appliedResolution.height !== previousAppliedResolution.height),
+  )
+  if (appliedResolution) {
+    lastAppliedCaptureResolution = appliedResolution
+  }
+
+  if (webrtcSourceResetInFlight) {
+    recoveryEventHandled = false
+    return
+  }
+
+  if (isModeSwitching.value) {
+    console.log('[StreamConfigApplied] Mode switch in progress, waiting for WebRTCReady')
+    // 仍需要消费掉 recovered 标记，避免下次误跳过配置应用
+    recoveryEventHandled = false
+    return
+  }
+
+  if (
+    videoMode.value !== 'mjpeg'
+    && !useDirectH264.value
+    && webrtc.isConnected.value
+    && geometryChanged
+  ) {
+    // 源端分辨率变化：复用当前页面但重建 WebRTC 接收端，避免 Chrome
+    // 自适应抖动缓冲残留高延迟（表现为切换后鼠标延迟变大，刷新页面才恢复）。
+    recoveryEventHandled = false
+    void resetWebRTCReceiverForSourceChange('geometry-change')
+    return
+  }
 
   // A source-following recovery emits `stream.recovered` followed by the
-  // actual geometry. The recovered handler already reconnected the current
-  // transport; do not initiate a second mode switch for the bookkeeping event.
+  // actual geometry. If geometry did not change, reuse the existing session.
   if (recoveryEventHandled) {
     recoveryEventHandled = false
     videoRestarting.value = false
+    if (videoMode.value !== 'mjpeg' && webrtc.isConnected.value) {
+      void rebindWebRTCVideo().then(() => {
+        videoLoading.value = false
+      })
+    }
     return
   }
 
@@ -1418,11 +1706,6 @@ async function handleStreamConfigApplied(_data: any) {
   }, GRACE_PERIOD)
 
   videoRestarting.value = true
-
-  if (isModeSwitching.value) {
-    console.log('[StreamConfigApplied] Mode switch in progress, waiting for WebRTCReady')
-    return
-  }
 
   if (videoMode.value !== 'mjpeg') {
     await switchToWebRTC(videoMode.value)
@@ -1469,7 +1752,7 @@ function handleStreamModeSwitching(data: { transition_id: string; to_mode: strin
   if (!isModeSwitching.value) {
     videoRestarting.value = true
     videoLoading.value = true
-    captureFrameOverlay().catch(() => {})
+    captureFrameOverlay()
   }
   pendingWebRTCReadyGate = true
   videoSession.onModeSwitching(data)
@@ -1511,7 +1794,12 @@ function handleStreamStateChanged(data: StreamStateChangedEventData) {
       break
   }
 
+  const sourceSwitchCandidate = state === 'no_signal'
+    && previous === 'ok'
+    && (reason === null || reason === 'no_signal' || reason === 'no_sync')
+
   if (state === 'error') {
+    abortSourceSwitchTransition()
     videoError.value = true
     videoErrorMessage.value = t('console.streamError')
   } else if (state === 'no_signal' && videoMode.value !== 'mjpeg') {
@@ -1521,6 +1809,8 @@ function handleStreamStateChanged(data: StreamStateChangedEventData) {
     videoError.value = false
     videoErrorMessage.value = ''
     systemStore.setStreamOnline(false)
+    webrtcElementUsable.value = false
+    if (sourceSwitchCandidate) beginSourceSwitchTransition()
     // Remove the stale decoded frame without closing the peer connection.
     // The live WebRTC subscription is what keeps a source-following capture
     // pipeline probing indefinitely; disconnecting here would drop the final
@@ -1534,18 +1824,20 @@ function handleStreamStateChanged(data: StreamStateChangedEventData) {
     videoLoading.value = false
     mjpegFrameReceived.value = false
     mjpegTimestamp.value = 0
+    if (sourceSwitchCandidate) beginSourceSwitchTransition()
     if (videoRef.value) {
       videoRef.value.src = ''
       videoRef.value.removeAttribute('src')
     }
   } else if (state === 'device_busy' && videoMode.value !== 'mjpeg') {
+    abortSourceSwitchTransition()
     cancelWebRTCRecovery()
     videoRestarting.value = true
     videoLoading.value = true
     videoError.value = false
     videoErrorMessage.value = ''
     if (previous !== 'device_busy') {
-      captureFrameOverlay().catch(() => {})
+      captureFrameOverlay()
     }
   } else if (state === 'device_lost' && videoMode.value !== 'mjpeg') {
     if (
@@ -1560,10 +1852,22 @@ function handleStreamStateChanged(data: StreamStateChangedEventData) {
     videoError.value = false
     videoErrorMessage.value = ''
     videoRestarting.value = false
+    if (sourceSwitchAwaitingFrame.value) {
+      nextTick(() => {
+        if (!sourceSwitchAwaitingFrame.value) return
+        if (videoMode.value === 'mjpeg') return
+        if (useDirectH264.value) {
+          const stats = h264Direct.stats.value
+          if (stats.width >= 160 && stats.height >= 90) finishSourceSwitchTransition()
+          return
+        }
+        handleWebRTCVideoResize()
+      })
+    }
   }
 }
 
-const showSignalOverlay = computed(() => streamSignalState.value !== 'ok')
+const showSignalOverlay = computed(() => streamSignalState.value !== 'ok' && !sourceSwitchOverlay.value)
 
 watch(showSignalOverlay, (noSignal) => {
   if (noSignal) clearVideoSourceSize()
@@ -1571,7 +1875,12 @@ watch(showSignalOverlay, (noSignal) => {
 
 // 只有真正有画面时才把 video/img 淡入（JetKVM 的做法：opacity 0→1）；
 // 连接中 / 出错时保持透明，露出的始终是界面底色而不是一块黑。
-const videoFrameReady = computed(() => !videoLoading.value && !videoError.value)
+const videoFrameReady = computed(() => (
+  !videoLoading.value
+  && !videoError.value
+  && !sourceSwitchAwaitingFrame.value
+  && (videoMode.value === 'mjpeg' || useDirectH264.value || webrtcElementUsable.value)
+))
 
 const signalOverlayInfo = computed(() => {
   const reason = streamSignalReason.value
@@ -1869,6 +2178,7 @@ async function rebindWebRTCVideo() {
   })
   if (!webrtcVideoRef.value) return
 
+  webrtcElementUsable.value = false
   webrtcVideoRef.value.srcObject = null
   await nextTick()
 
@@ -1881,8 +2191,9 @@ async function rebindWebRTCVideo() {
       } catch {
       }
       await waitForVideoFirstFrame(webrtcVideoRef.value, 2000)
+      const switching = sourceSwitchAwaitingFrame.value
       handleWebRTCVideoResize()
-      clearFrameOverlay()
+      if (!switching && !frameOverlayFading.value) clearFrameOverlay()
     }
   }
 }
@@ -2063,7 +2374,7 @@ async function handleVideoModeChange(mode: VideoMode) {
   }
 
   try {
-    await captureFrameOverlay()
+    captureFrameOverlay()
 
     if (mode !== 'mjpeg') {
       mjpegTimestamp.value = 0
@@ -3326,6 +3637,8 @@ onMounted(async () => {
   void refreshServerFps()
   if (serverFpsTimer) clearInterval(serverFpsTimer)
   serverFpsTimer = setInterval(() => { void refreshServerFps() }, 1000)
+  if (cleanFrameSnapshotTimer) clearInterval(cleanFrameSnapshotTimer)
+  cleanFrameSnapshotTimer = window.setInterval(refreshCleanFrameSnapshot, CLEAN_FRAME_SNAPSHOT_INTERVAL_MS)
   const initialStreamStatus = await streamApi.status().catch(() => null)
   if (initialStreamStatus) {
     handleStreamStateChanged(initialStreamStatus)
@@ -3369,6 +3682,10 @@ onUnmounted(() => {
     clearInterval(serverFpsTimer)
     serverFpsTimer = undefined
   }
+  if (cleanFrameSnapshotTimer) {
+    clearInterval(cleanFrameSnapshotTimer)
+    cleanFrameSnapshotTimer = null
+  }
 
   initialDeviceInfoReceived = false
   initialModeRestoreDone = false
@@ -3386,6 +3703,11 @@ onUnmounted(() => {
   if (gracePeriodTimeoutId !== null) {
     clearTimeout(gracePeriodTimeoutId)
     gracePeriodTimeoutId = null
+  }
+  clearSourceSwitchFallbackTimer()
+  if (frameOverlayFadeTimer !== null) {
+    clearTimeout(frameOverlayFadeTimer)
+    frameOverlayFadeTimer = null
   }
   cancelWebRTCRecovery()
   videoSession.clearWaiters()
@@ -3639,7 +3961,8 @@ onUnmounted(() => {
                 <canvas
                   v-show="videoMode !== 'mjpeg' && useDirectH264"
                   ref="h264CanvasRef"
-                  class="size-full object-contain pointer-events-none select-none"
+                  class="size-full object-contain pointer-events-none select-none transition-opacity ease-out"
+                  :class="videoFrameReady ? 'opacity-100 duration-700' : 'opacity-0 duration-150'"
                 ></canvas>
                 <video
                   v-show="videoMode !== 'mjpeg' && !useDirectH264"
@@ -3655,7 +3978,8 @@ onUnmounted(() => {
                 <img
                   v-if="frameOverlayUrl"
                   :src="frameOverlayUrl"
-                  class="absolute inset-0 size-full object-contain pointer-events-none"
+                  class="absolute inset-0 size-full object-contain pointer-events-none transition-opacity duration-500 ease-out"
+                  :class="frameOverlayFading ? 'opacity-0' : 'opacity-100'"
                   alt=""
                 />
               </div>
@@ -3725,6 +4049,20 @@ onUnmounted(() => {
                   class="ml-1 tabular-nums text-slate-400 dark:text-slate-500"
                   :aria-label="t('console.stepProgress', { current: connectProgress.current, total: connectProgress.total })"
                 >{{ connectProgress.current }}/{{ connectProgress.total }}</span>
+              </p>
+            </div>
+          </Transition>
+          <Transition name="kvm-fade">
+            <div
+              v-if="sourceSwitchOverlay && !videoError"
+              class="kvm-switching absolute inset-0 z-[2] flex flex-col items-center justify-center gap-2 bg-slate-950/35 px-4 text-center backdrop-blur-[1px] pointer-events-none"
+            >
+              <Spinner class="size-8 text-white" />
+              <p class="font-semibold text-sm sm:text-lg text-white">
+                {{ t('console.switchingResolution') }}
+              </p>
+              <p class="text-xs sm:text-sm text-white/75">
+                {{ t('console.switchingResolutionHint') }}
               </p>
             </div>
           </Transition>
