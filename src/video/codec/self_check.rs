@@ -326,7 +326,7 @@ fn bitrate_kbps_for_resolution(resolution: Resolution) -> u32 {
         0..=1280 => 4_000,
         1281..=1920 => 8_000,
         1921..=2560 => 12_000,
-        _ => 20_000,
+        _ => 30_000,
     }
 }
 

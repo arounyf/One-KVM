@@ -399,6 +399,29 @@ impl SharedVideoPipelineConfig {
         self.bitrate_preset.gop_size(self.fps)
     }
 
+    /// Keep bits-per-pixel near the 1080p baseline when the HDMI source
+    /// negotiates a larger resolution (2K/4K). Below 1080p the user preset is
+    /// left untouched; above it the bitrate scales with pixel count, capped at
+    /// the encoder's 30 Mbps ceiling.
+    fn scale_bitrate_for_resolution(&mut self, resolution: Resolution) {
+        const BASELINE_PIXELS: u64 = 1920 * 1080;
+        const MAX_KBPS: u32 = 30_000;
+        let pixels = resolution.width as u64 * resolution.height as u64;
+        let kbps = self.bitrate_preset.bitrate_kbps();
+        if pixels <= BASELINE_PIXELS || kbps >= MAX_KBPS {
+            return;
+        }
+        let scaled = ((kbps as u64 * pixels + BASELINE_PIXELS / 2) / BASELINE_PIXELS)
+            .clamp(kbps as u64, MAX_KBPS as u64) as u32;
+        if scaled > kbps {
+            info!(
+                "Scaled encoder bitrate for {}x{} source: {} -> {} kbps",
+                resolution.width, resolution.height, kbps, scaled
+            );
+            self.bitrate_preset = crate::video::codec::BitratePreset::Custom(scaled);
+        }
+    }
+
     /// Create H264 config with bitrate preset
     pub fn h264(resolution: Resolution, preset: crate::video::codec::BitratePreset) -> Self {
         Self {
@@ -1147,6 +1170,7 @@ impl SharedVideoPipeline {
                 config.align_source_fps(s.source_fps());
                 config.resolution = negotiated_res;
                 config.input_format = negotiated_fmt;
+                config.scale_bitrate_for_resolution(negotiated_res);
                 if previous != (config.resolution, config.input_format, config.fps) {
                     info!(
                             "Negotiated capture {}x{} {:?} @ {} fps (configured {}x{} {:?} @ {} fps) — aligning encoder to source",
@@ -2158,11 +2182,14 @@ impl SharedVideoPipeline {
     /// Set bitrate using preset
     pub async fn set_bitrate_preset(
         &self,
-        preset: crate::video::codec::BitratePreset,
+        mut preset: crate::video::codec::BitratePreset,
     ) -> Result<()> {
         {
             let mut config = self.config.write().await;
             config.bitrate_preset = preset;
+            let resolution = config.resolution;
+            config.scale_bitrate_for_resolution(resolution);
+            preset = config.bitrate_preset;
         }
         self.send_cmd(PipelineCmd::SetBitrate { preset });
         Ok(())
@@ -2176,7 +2203,17 @@ impl SharedVideoPipeline {
 
     /// Set encoder bitrate directly (kbps), bypassing preset bucketing.
     pub async fn set_bitrate_kbps(&self, bitrate_kbps: u32) -> Result<()> {
-        let kbps = bitrate_kbps.clamp(256, 20000);
+        const BASELINE_PIXELS: u64 = 1920 * 1080;
+        const MAX_KBPS: u32 = 30_000;
+        let resolution = self.config.read().await.resolution;
+        let pixels = resolution.width as u64 * resolution.height as u64;
+        let raw = bitrate_kbps.clamp(256, MAX_KBPS);
+        let kbps = if pixels > BASELINE_PIXELS {
+            ((raw as u64 * pixels + BASELINE_PIXELS / 2) / BASELINE_PIXELS)
+                .clamp(raw as u64, MAX_KBPS as u64) as u32
+        } else {
+            raw
+        };
         self.send_cmd(PipelineCmd::SetBitrateRaw { kbps });
         Ok(())
     }

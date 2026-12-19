@@ -563,7 +563,7 @@ async fn handle_connection(incoming: IncomingSession, state: Arc<AppState>) {
                                             state.stream_manager.request_keyframe().await;
                                     }
                                     "bitrate" => {
-                                        let kbps = message.kbps.clamp(256, 20000);
+                                        let kbps = message.kbps.clamp(256, 30000);
                                         info!("webtransport: ABR bitrate -> {kbps} kbps");
                                         paced_kbps.store(kbps, Ordering::Relaxed);
                                         if let Err(error) = state
