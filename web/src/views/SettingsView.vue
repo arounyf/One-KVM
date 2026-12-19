@@ -2952,26 +2952,6 @@ watch(isWindows, () => {
                       }}</SelectItem>
                     </SelectContent>
                   </Select>
-                  <div
-                    v-if="selectedDevice?.control_mode === 'source_following'"
-                    class="w-full"
-                  >
-                    <VideoInputFields
-                      spread
-                      :device="selectedDevice"
-                      :formats="availableFormatOptions"
-                      :resolutions="availableResolutions"
-                      :fps-options="availableFps"
-                      :format="config.video_format"
-                      :resolution="videoResolutionSelection"
-                      :fps="config.video_fps"
-                      :refreshing="refreshingInputStatus"
-                      @update:format="config.video_format = $event"
-                      @update:resolution="videoResolutionSelection = $event"
-                      @update:fps="config.video_fps = $event"
-                      @refresh="refreshInputStatus"
-                    />
-                  </div>
                   </div>
                 </div>
                 <VideoInputFields
@@ -2989,13 +2969,6 @@ watch(isWindows, () => {
                   @update:fps="config.video_fps = $event"
                   @refresh="refreshInputStatus"
                 />
-                <div
-                  v-if="devices.loopout_supported"
-                  class="flex items-center gap-6 border-t border-border/60 pt-4"
-                >
-                  <Label for="video-loop-out" class="w-[180px] shrink-0">{{ t('settingsUi.loopOut') }}</Label>
-                  <Switch id="video-loop-out" v-model="config.video_loop_out" />
-                </div>
                 <div v-if="edidSupported" class="flex items-start gap-6 border-t border-border/60 pt-4">
                   <Label for="video-edid" class="w-[180px] shrink-0 pt-2">{{ t('settingsUi.edid') }}</Label>
                   <div class="min-w-0 flex-1 space-y-2">
@@ -3020,6 +2993,13 @@ watch(isWindows, () => {
                       :placeholder="t('settingsUi.edidPlaceholder')"
                     />
                   </div>
+                </div>
+                <div
+                  v-if="devices.loopout_supported"
+                  class="flex items-center gap-6 border-t border-border/60 pt-4"
+                >
+                  <Label for="video-loop-out" class="w-[180px] shrink-0">{{ t('settingsUi.loopOut') }}</Label>
+                  <Switch id="video-loop-out" v-model="config.video_loop_out" />
                 </div>
               </CardContent>
             </Card>

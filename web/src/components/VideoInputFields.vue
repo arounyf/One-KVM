@@ -26,6 +26,7 @@ const props = defineProps<{
   resolutionFpsInline?: boolean
   spread?: boolean
   refreshing?: boolean
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -36,6 +37,11 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+const formatLabel = computed(() => {
+  const match = props.formats.find(item => item.format === props.format)
+  return match?.description || props.format || '—'
+})
 
 // 当前帧率不在设备上报的列表里时也要能显示出来（否则下拉框显示为空）
 const fpsChoices = computed(() => {
@@ -102,6 +108,28 @@ const fpsChoices = computed(() => {
         <RefreshCw :class="['size-4', refreshing && 'animate-spin']" />
       </Button>
     </div>
+  </template>
+
+  <template v-else-if="device && readonly">
+    <dl
+      class="grid grid-cols-3 gap-4"
+      :class="[compact ? 'text-xs' : 'text-sm', spread ? 'w-full' : '']"
+    >
+      <div class="min-w-0 space-y-1" :class="spread ? 'text-left' : undefined">
+        <dt class="text-muted-foreground">{{ t('videoInput.format') }}</dt>
+        <dd class="truncate font-medium" :title="formatLabel">{{ formatLabel }}</dd>
+      </div>
+      <div class="min-w-0 space-y-1" :class="spread ? 'text-center' : undefined">
+        <dt class="text-muted-foreground">{{ t('videoInput.resolution') }}</dt>
+        <dd class="whitespace-nowrap font-medium">{{ resolution || '—' }}</dd>
+      </div>
+      <div class="min-w-0 space-y-1" :class="spread ? 'text-right' : undefined">
+        <dt class="text-muted-foreground">{{ t('videoInput.frameRate') }}</dt>
+        <dd class="whitespace-nowrap font-medium">
+          {{ fps === null ? '—' : formatFpsLabel(fps) }}
+        </dd>
+      </div>
+    </dl>
   </template>
 
   <template v-else-if="device">

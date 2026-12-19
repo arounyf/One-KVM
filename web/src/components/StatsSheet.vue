@@ -400,7 +400,7 @@ onUnmounted(() => {
 <template>
   <div class="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
     <ScrollArea class="min-h-0 flex-1">
-        <div class="px-6 py-4 space-y-6">
+        <div class="p-4 space-y-6">
           <!-- Video Information -->
           <div class="space-y-3">
             <h3 class="text-sm font-medium">{{ t('stats.video') }}</h3>

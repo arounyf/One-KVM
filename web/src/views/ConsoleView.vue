@@ -171,6 +171,7 @@ const {
   containerStyle: videoContainerStyle,
   contentStyle: videoContentStyle,
   updateSourceSize: updateVideoSourceSize,
+  clearSourceSize: clearVideoSourceSize,
   setScaleMode: setVideoScaleMode,
 } = useVideoScaling({ rotation: videoRotation })
 
@@ -178,7 +179,7 @@ const {
 watch(
   () => [h264Direct.stats.value.width, h264Direct.stats.value.height, h264Direct.state.value] as const,
   ([width, height, state]) => {
-    if (width > 0 && height > 0) {
+    if (streamSignalState.value === 'ok' && width >= 160 && height >= 90) {
       videoSourceSize.value = { width, height }
     }
     if (state === 'connected') {
@@ -353,11 +354,18 @@ const rightDockWidth = computed(() => {
   const size = videoSourceSize.value
   const rowWidth = consoleRowWidth.value
   const rowHeight = consoleRowHeight.value
-  if (!size || rowWidth <= 0 || rowHeight <= 0) return '416px'
+  if (rowWidth <= 0 || rowHeight <= 0) return `${PANEL_DOCK_MAX}px`
 
+  // 无画面时按 16:9（1080p）占位计算，与有画面时保持一致宽度
   const quarterTurn = videoRotation.value === 90 || videoRotation.value === 270
-  const sourceWidth = quarterTurn ? size.height : size.width
-  const sourceHeight = quarterTurn ? size.width : size.height
+  const fallbackWidth = 1920
+  const fallbackHeight = 1080
+  const sourceWidth = quarterTurn
+    ? (size?.height ?? fallbackHeight)
+    : (size?.width ?? fallbackWidth)
+  const sourceHeight = quarterTurn
+    ? (size?.width ?? fallbackWidth)
+    : (size?.height ?? fallbackHeight)
   const idealVideoWidth = rowHeight * (sourceWidth / sourceHeight)
   const available = rowWidth - idealVideoWidth
     - CONSOLE_VIDEO_GUTTER - CONSOLE_VIDEO_RIGHT_GAP
@@ -924,7 +932,7 @@ const connectProgress = computed<{ current: number; total: number } | null>(() =
 })
 
 function handleWebRTCVideoResize() {
-  if (videoMode.value === 'mjpeg') return
+  if (videoMode.value === 'mjpeg' || streamSignalState.value !== 'ok') return
   const video = webrtcVideoRef.value
   if (!video) return
   updateVideoSourceSize(video.videoWidth, video.videoHeight)
@@ -1127,7 +1135,7 @@ function handleVideoLoad() {
     mjpegFrameReceived.value = true
     systemStore.setStreamOnline(true)
     const img = videoRef.value
-    if (img && img.naturalWidth && img.naturalHeight) {
+    if (streamSignalState.value === 'ok' && img && img.naturalWidth && img.naturalHeight) {
       updateVideoSourceSize(img.naturalWidth, img.naturalHeight)
     }
   }
@@ -1556,6 +1564,10 @@ function handleStreamStateChanged(data: StreamStateChangedEventData) {
 }
 
 const showSignalOverlay = computed(() => streamSignalState.value !== 'ok')
+
+watch(showSignalOverlay, (noSignal) => {
+  if (noSignal) clearVideoSourceSize()
+}, { immediate: true })
 
 // 只有真正有画面时才把 video/img 淡入（JetKVM 的做法：opacity 0→1）；
 // 连接中 / 出错时保持透明，露出的始终是界面底色而不是一块黑。
@@ -3614,9 +3626,9 @@ onUnmounted(() => {
             >
               <div class="relative shrink-0" :style="videoContentStyle">
                 <img
-                  v-show="videoMode === 'mjpeg'"
+                  v-show="videoMode === 'mjpeg' && mjpegFrameReceived"
                   ref="videoRef"
-                  :src="mjpegUrl"
+                  :src="mjpegUrl || undefined"
                   class="size-full object-contain pointer-events-none select-none transition-opacity ease-out"
                   :class="videoFrameReady ? 'opacity-100 duration-700' : 'opacity-0 duration-150'"
                   :alt="t('console.videoAlt')"

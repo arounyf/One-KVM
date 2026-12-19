@@ -28,8 +28,6 @@ import {
   type StreamConstraintsResponse,
   type VideoDevice,
 } from '@/api'
-import { getVideoFormatState, isVideoFormatSelectable } from '@/lib/video-format-support'
-import { toConfigFps } from '@/lib/fps'
 import { formatVideoDeviceLabel } from '@/lib/video-device-label'
 import { useConfigStore } from '@/stores/config'
 import { useVideoDeviceConfiguration } from '@/composables/useVideoDeviceConfiguration'
@@ -89,6 +87,7 @@ const configStore = useConfigStore()
 // Device list
 const devices = ref<VideoDevice[]>([])
 const loadingDevices = ref(false)
+const selectedDevice = ref('')
 
 const codecs = ref<VideoCodecInfo[]>([])
 const loadingCodecs = ref(false)
@@ -113,6 +112,7 @@ const codecLockMessage = computed(() => {
   if (!codecLockSources.value) return ''
   return t('actionbar.multiSourceCodecLocked', { sources: codecLockSources.value })
 })
+const isCodecLocked = computed(() => !!codecLockMessage.value)
 const videoParamWarningSources = computed(() => {
   if (isRtspEnabled.value && isRustdeskEnabled.value) return 'RTSP/RustDesk'
   if (isRtspEnabled.value) return 'RTSP'
@@ -123,7 +123,6 @@ const videoParamWarningMessage = computed(() => {
   if (!videoParamWarningSources.value) return ''
   return t('actionbar.multiSourceVideoParamsWarning', { sources: videoParamWarningSources.value })
 })
-const isCodecLocked = computed(() => !!codecLockMessage.value)
 
 // Browser supported codecs (WebRTC receive capabilities)
 const browserSupportedCodecs = ref<Set<string>>(new Set())
@@ -174,17 +173,6 @@ const isBrowserSupported = (codecId: string): boolean => {
   return browserSupportedCodecs.value.has(codecId)
 }
 
-const getFormatState = (formatName: string) =>
-  getVideoFormatState(formatName, props.videoMode, currentEncoderBackend.value)
-
-const isFormatUnsupported = (formatName: string): boolean =>
-  getFormatState(formatName) === 'unsupported'
-
-// Translate backend name for display
-const selectedDevice = ref<string>('')
-const selectedFormat = ref<string>('')
-const selectedResolution = ref<string>('')
-const selectedFps = ref<number | null>(30)
 const selectedBitratePreset = ref<'Speed' | 'Balanced' | 'Quality'>('Balanced')
 watch(
   () => configStore.stream?.bitrate_preset,
@@ -196,52 +184,35 @@ watch(
   { immediate: true },
 )
 const isDirty = ref(false)
-
 const videoConfiguration = useVideoDeviceConfiguration({
   devices,
   selection: {
     device: selectedDevice,
-    format: selectedFormat,
-    resolution: selectedResolution,
-    fps: selectedFps,
+    format: ref(''),
+    resolution: ref(''),
+    fps: ref<number | null>(null),
   },
   active: computed(() => props.open),
   listenForStreamEvents: true,
-  preferredFormat: device => device.formats.find(format =>
-    isVideoFormatSelectable(format.format, props.videoMode, currentEncoderBackend.value),
-  )?.format,
 })
 const {
   selectedDevice: selectedDeviceInfo,
-  isSourceFollowing,
-  availableFormats,
-  availableResolutions,
-  availableFps,
   refreshInputStatus,
   refreshingInputStatus,
 } = videoConfiguration
-
 const applying = ref(false)
 const applyingBitrate = ref(false)
-
-const currentConfig = computed(() => ({
-  device: configStore.video?.device || '',
-  format: configStore.video?.format || '',
-  width: configStore.video?.width || 1920,
-  height: configStore.video?.height || 1080,
-  fps: configStore.video?.fps || 30,
-}))
+const currentDevice = computed(() => configStore.video?.device || '')
+const currentVideoFormat = computed(() => configStore.video?.format || '')
+const currentVideoResolution = computed(() => {
+  const width = configStore.video?.width
+  const height = configStore.video?.height
+  return width && height ? `${width}x${height}` : ''
+})
+const currentVideoFps = computed<number | null>(() => configStore.video?.fps ?? null)
 
 const buttonText = computed(() => t('actionbar.videoConfig'))
 const videoRotationOptions: VideoRotation[] = [0, 90, 180, 270]
-
-const availableFormatOptions = computed(() => {
-  return availableFormats.value.map(format => ({
-    ...format,
-    state: getFormatState(format.format),
-    disabled: isFormatUnsupported(format.format),
-  }))
-})
 
 interface EncoderOption {
   value: string
@@ -353,33 +324,6 @@ async function loadConstraints() {
   }
 }
 
-function initializeFromCurrent() {
-  const config = currentConfig.value
-  selectedDevice.value = config.device
-  selectedFormat.value = config.format
-  selectedResolution.value = `${config.width}x${config.height}`
-  selectedFps.value = config.fps
-  isDirty.value = false
-}
-
-function syncFromCurrentIfChanged() {
-  const config = currentConfig.value
-  const nextResolution = `${config.width}x${config.height}`
-
-  if (selectedDevice.value === config.device
-      && selectedFormat.value === config.format
-      && selectedResolution.value === nextResolution
-      && selectedFps.value === config.fps) {
-    return
-  }
-
-  selectedDevice.value = config.device
-  selectedFormat.value = config.format
-  selectedResolution.value = nextResolution
-  selectedFps.value = config.fps
-  isDirty.value = false
-}
-
 function handleVideoModeChange(mode: unknown) {
   if (typeof mode !== 'string') return
 
@@ -399,84 +343,6 @@ function handleVideoModeChange(mode: unknown) {
   }
 
   emit('update:videoMode', mode as VideoMode)
-}
-
-function findFirstSelectableFormat(
-  formats: VideoDevice['formats'],
-): VideoDevice['formats'][number] | undefined {
-  return formats.find(format =>
-    isVideoFormatSelectable(format.format, props.videoMode, currentEncoderBackend.value),
-  )
-}
-
-function clearFormatSelection() {
-  selectedFormat.value = ''
-  selectedResolution.value = ''
-  selectedFps.value = 30
-}
-
-function selectFormatWithDefaults(format: string) {
-  if (isFormatUnsupported(format)) return
-
-  selectedFormat.value = format
-
-  const formatData = availableFormats.value.find(f => f.format === format)
-  const resolution = formatData?.resolutions[0]
-  if (!resolution) {
-    selectedResolution.value = ''
-    selectedFps.value = 30
-    return
-  }
-
-  selectedResolution.value = `${resolution.width}x${resolution.height}`
-  selectedFps.value = resolution.fps[0] || 30
-}
-
-// Handle device change
-function handleDeviceChange(devicePath: unknown) {
-  if (typeof devicePath !== 'string') return
-  selectedDevice.value = devicePath
-  isDirty.value = true
-
-  const device = devices.value.find(d => d.path === devicePath)
-  if (device?.control_mode === 'source_following') {
-    clearFormatSelection()
-    return
-  }
-  const format = device ? findFirstSelectableFormat(device.formats) : undefined
-  if (!format) {
-    clearFormatSelection()
-    return
-  }
-
-  selectFormatWithDefaults(format.format)
-}
-
-function handleFormatChange(format: unknown) {
-  if (typeof format !== 'string') return
-  if (isFormatUnsupported(format)) return
-
-  selectFormatWithDefaults(format)
-  isDirty.value = true
-}
-
-function handleResolutionChange(resolution: unknown) {
-  if (typeof resolution !== 'string') return
-  selectedResolution.value = resolution
-  isDirty.value = true
-
-  const resolutionData = availableResolutions.value.find(
-    r => `${r.width}x${r.height}` === resolution
-  )
-  if (resolutionData?.fps[0]) {
-    selectedFps.value = resolutionData.fps[0]
-  }
-}
-
-function handleFpsChange(fps: unknown) {
-  if (typeof fps !== 'string' && typeof fps !== 'number') return
-  selectedFps.value = typeof fps === 'string' ? Number(fps) : fps
-  isDirty.value = true
 }
 
 async function applyBitratePreset(preset: 'Speed' | 'Balanced' | 'Quality') {
@@ -500,23 +366,18 @@ function handleBitratePresetChange(preset: 'Speed' | 'Balanced' | 'Quality') {
   }
 }
 
-async function applyVideoConfig() {
-  const [width, height] = selectedResolution.value.split('x').map(Number)
+function handleDeviceChange(devicePath: unknown) {
+  if (typeof devicePath !== 'string') return
+  selectedDevice.value = devicePath
+  isDirty.value = true
+}
 
+async function applyVideoConfig() {
+  if (!selectedDevice.value || applying.value) return
   applying.value = true
   try {
-    await configStore.updateVideo(isSourceFollowing.value
-      ? { device: selectedDevice.value }
-      : {
-          device: selectedDevice.value,
-          format: selectedFormat.value,
-          width,
-          height,
-          fps: toConfigFps(selectedFps.value ?? 30),
-        })
-
+    await configStore.updateVideo({ device: selectedDevice.value })
     isDirty.value = false
-    // Stream state will be updated via WebSocket system.device_info event
   } catch (e) {
     console.info('[VideoConfig] Failed to apply config:', e)
   } finally {
@@ -544,6 +405,8 @@ watch(() => props.open, (isOpen) => {
   }
 
   loadConstraints()
+  selectedDevice.value = currentDevice.value
+  isDirty.value = false
 
   Promise.all([
     configStore.refreshVideo(),
@@ -551,41 +414,19 @@ watch(() => props.open, (isOpen) => {
     configStore.refreshRtspStatus(),
     configStore.refreshRustdeskStatus(),
   ]).then(() => {
-    initializeFromCurrent()
-  }).catch(() => {
-    initializeFromCurrent()
-  })
+    if (!isDirty.value) selectedDevice.value = currentDevice.value
+  }).catch(() => {})
 })
 
-// Sync selected values when backend config changes (e.g., auto format switch on mode change)
-watch(currentConfig, () => {
-  if (applying.value) return
-  if (props.open && isDirty.value) return
-  syncFromCurrentIfChanged()
-}, { deep: true })
+watch(currentDevice, (device) => {
+  if (!isDirty.value) selectedDevice.value = device
+})
 
-watch(
-  [availableFormatOptions, () => props.videoMode, currentEncoderBackend],
-  () => {
-    if (!selectedDevice.value) return
-
-    const currentFormat = availableFormatOptions.value.find(
-      format => format.format === selectedFormat.value,
-    )
-    if (currentFormat && !currentFormat.disabled) {
-      return
-    }
-
-    const fallback = availableFormatOptions.value.find(format => !format.disabled)
-    if (!fallback) {
-      clearFormatSelection()
-      return
-    }
-
-    selectFormatWithDefaults(fallback.format)
-  },
-  { deep: true },
-)
+watch(devices, () => {
+  if (!selectedDevice.value && currentDevice.value) {
+    selectedDevice.value = currentDevice.value
+  }
+})
 </script>
 
 <template>
@@ -829,20 +670,19 @@ watch(
             </Select>
           </div>
 
+          <!-- Current capture parameters (read-only) -->
           <VideoInputFields
             v-if="selectedDeviceInfo"
             compact
+            readonly
             :device="selectedDeviceInfo"
-            :formats="availableFormatOptions"
-            :resolutions="availableResolutions"
-            :fps-options="availableFps"
-            :format="selectedFormat"
-            :resolution="selectedResolution"
-            :fps="selectedFps"
+            :formats="selectedDeviceInfo.formats"
+            :resolutions="[]"
+            :fps-options="[]"
+            :format="currentVideoFormat"
+            :resolution="currentVideoResolution"
+            :fps="currentVideoFps"
             :refreshing="refreshingInputStatus"
-            @update:format="handleFormatChange"
-            @update:resolution="handleResolutionChange"
-            @update:fps="handleFpsChange"
             @refresh="refreshInputStatus"
           />
 
@@ -850,13 +690,14 @@ watch(
           <Button
             size="sm"
             class="w-full text-xs"
-            :disabled="applying || !selectedDevice || (!isSourceFollowing && !selectedFormat)"
+            :disabled="applying || !selectedDevice"
             @click="applyVideoConfig"
           >
             <Loader2 v-if="applying" class="size-3.5 mr-1.5 animate-spin" />
             <span>{{ applying ? t('actionbar.applying') : t('common.apply') }}</span>
           </Button>
-          </div>
+        </div>
+
       </div>
     </PopoverContent>
   </Popover>

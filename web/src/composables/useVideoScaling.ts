@@ -13,16 +13,26 @@ export interface VideoSize {
 // 记住上一帧的分辨率：刷新页面时先用它铺好画面尺寸，
 // 避免等首帧期间先出现一整块撑满工作区的黑框再突然缩回。
 const SIZE_STORAGE_KEY = 'kvmLastSourceSize'
+// 无信号时部分管线会回报 1x1 等占位尺寸，过滤掉避免把 16:9 框算成方形
+const MIN_SOURCE_WIDTH = 160
+const MIN_SOURCE_HEIGHT = 90
+
+function isUsableSourceSize(width: number, height: number): boolean {
+  return Number.isFinite(width)
+    && Number.isFinite(height)
+    && width >= MIN_SOURCE_WIDTH
+    && height >= MIN_SOURCE_HEIGHT
+}
 
 function readStoredSize(): VideoSize | null {
   try {
     const raw = sessionStorage.getItem(SIZE_STORAGE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<VideoSize> | null
-    if (!parsed || !Number.isFinite(parsed.width) || !Number.isFinite(parsed.height)) return null
+    if (!parsed) return null
     const width = Math.round(parsed.width as number)
     const height = Math.round(parsed.height as number)
-    return width > 0 && height > 0 ? { width, height } : null
+    return isUsableSourceSize(width, height) ? { width, height } : null
   } catch {
     return null
   }
@@ -58,9 +68,16 @@ export function useVideoScaling(options: { rotation?: Readonly<Ref<VideoRotation
       : source
   })
 
+  // 无视频信号/尚未收到首帧时按 16:9 占位，避免聚焦框被工作区拉伸成非 16:9
+  const fallbackSourceSize = computed<VideoSize>(() => (
+    hasQuarterTurn.value
+      ? { width: 1080, height: 1920 }
+      : { width: 1920, height: 1080 }
+  ))
+
   const fittedSize = computed<VideoSize | null>(() => {
-    const source = rotatedSourceSize.value
-    if (!source || workspaceWidth.value <= 0 || workspaceHeight.value <= 0) return null
+    const source = rotatedSourceSize.value ?? fallbackSourceSize.value
+    if (workspaceWidth.value <= 0 || workspaceHeight.value <= 0) return null
 
     const scale = Math.min(
       workspaceWidth.value / source.width,
@@ -107,7 +124,7 @@ export function useVideoScaling(options: { rotation?: Readonly<Ref<VideoRotation
   })
 
   function updateSourceSize(width: number, height: number) {
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
+    if (!isUsableSourceSize(width, height)) return
 
     const nextSize = { width: Math.round(width), height: Math.round(height) }
     if (sourceSize.value?.width === nextSize.width && sourceSize.value.height === nextSize.height) return
@@ -117,6 +134,11 @@ export function useVideoScaling(options: { rotation?: Readonly<Ref<VideoRotation
 
   function clearSourceSize() {
     sourceSize.value = null
+    try {
+      sessionStorage.removeItem(SIZE_STORAGE_KEY)
+    } catch {
+      // ignore
+    }
   }
 
   function setScaleMode(mode: VideoScaleMode) {
