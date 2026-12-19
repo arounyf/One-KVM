@@ -168,7 +168,12 @@ impl H264RtpClock {
     fn next(&mut self, pts_ms: Option<i64>) -> u32 {
         if self.started {
             let ticks = match (self.last_pts_ms, pts_ms) {
-                (Some(previous), Some(current)) => {
+                // Pipeline rebuild after a source resolution switch restarts the
+                // encoder PTS from 0, while this RTP clock lives with the WebRTC
+                // session. Treat a backwards PTS as a stream discontinuity and
+                // advance by one nominal frame interval instead of 1 tick (which
+                // made the browser see almost-identical RTP timestamps and lag).
+                (Some(previous), Some(current)) if current > previous => {
                     current.saturating_sub(previous).saturating_mul(90).max(1) as u32
                 }
                 _ => self.increment,
@@ -176,11 +181,7 @@ impl H264RtpClock {
             self.timestamp = self.timestamp.wrapping_add(ticks);
         }
         self.started = true;
-        if let Some(pts) = pts_ms {
-            self.last_pts_ms = Some(self.last_pts_ms.map_or(pts, |last| last.max(pts)));
-        } else {
-            self.last_pts_ms = None;
-        }
+        self.last_pts_ms = pts_ms;
         self.timestamp
     }
 }
