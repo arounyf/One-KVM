@@ -29,7 +29,7 @@ UI 保存自定义 EDID → `dmesg`：`edid: applied custom EDID, HPD low for 2s
 
 ## 预设分辨率清单（2026-12-19 完善）
 
-`gen-presets.py` 生成 One-KVM 1080p / 2K / 4K 三个预设（256 字节、双块校验和）：
+`gen-presets.py` 生成 One-KVM 1080p / 2K / 4K30 / 4K60 四个预设（256 字节、双块校验和）：
 
 - 基础 Established：640×480@60、800×600@60、1024×768@60；
 - 8 个 Standard Timing：1280×800、1280×960、1280×1024、1440×900、1600×900、
@@ -39,5 +39,8 @@ UI 保存自定义 EDID → `dmesg`：`edid: applied custom EDID, HPD low for 2s
   340MHz 自洽），另含 2560×1440 DTD、4K24/25/30（CTA VIC 93/94/95 与 HDMI VIC 1/2/3），
   去掉 4K50（VIC 96）、4K60（VIC 97 / Y420VDB）和末尾无效 DTD；2K 预设保持首选
   2560×1440@59.95/241.5MHz、Max TMDS 245MHz。
+- `one-kvm-4k60`（仅 `rkhdmirx` / RK3588 可见）：首选 3840×2160@60/594MHz，
+  HDMI VSDB 与 HDMI Forum VSDB Max TMDS 均为 600MHz（SCDC + RR），CTA VDB 含
+  4K24~4K60，不含 YCbCr 4:2:0；R66 的 RK628 前端不展示该预设。
 
 更新 TS 后执行 `npm run build` 重编前端并重新打 one-kvm deb。

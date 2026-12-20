@@ -729,7 +729,14 @@ const devices = ref<
 
 const defaultEdidPreset = edidPresets.find((preset) => preset.id === 'one-kvm-1080p')
 const defaultEdidHex = defaultEdidPreset?.hex ?? ''
-const edidPresetOptions = edidPresets.filter((preset) => preset.id !== 'one-kvm-1080p')
+const availableEdidPresets = computed(() =>
+  edidPresets.filter(
+    (preset) => !preset.bridgeKind || preset.bridgeKind === selectedDevice.value?.bridge_kind,
+  ),
+)
+const edidPresetOptions = computed(() =>
+  availableEdidPresets.value.filter((preset) => preset.id !== 'one-kvm-1080p'),
+)
 const videoEdidChoice = ref<string>('default')
 function onEdidChoiceChange(value: unknown) {
   const choice = String(value ?? '')
@@ -737,7 +744,8 @@ function onEdidChoiceChange(value: unknown) {
   if (choice === 'default') {
     config.value.video_edid = defaultEdidHex
   } else if (choice !== 'custom') {
-    config.value.video_edid = edidPresets.find((preset) => preset.id === choice)?.hex ?? ''
+    config.value.video_edid =
+      availableEdidPresets.value.find((preset) => preset.id === choice)?.hex ?? ''
   }
 }
 
@@ -1410,7 +1418,7 @@ const {
   refreshingInputStatus,
 } = videoConfiguration
 
-// EDID 注入目前只支持 RK628（后端按采集硬件返回 edid_supported，后续可扩展其它桥接芯片）
+// RK628 与 RK3588 原生 rk_hdmirx 均支持 EDID 注入（后端按采集硬件返回 edid_supported）
 const edidSupported = computed(() => selectedDevice.value?.edid_supported === true)
 
 const availableFormatOptions = computed(() => {
@@ -1710,7 +1718,7 @@ async function loadConfig() {
     const savedEdid = (video.edid || '').toLowerCase()
     const defaultEdidLower = defaultEdidHex.toLowerCase()
     const isDefaultEdid = !savedEdid || (!!defaultEdidLower && savedEdid === defaultEdidLower)
-    const savedPreset = edidPresets.find((preset) => preset.hex.toLowerCase() === savedEdid)
+    const savedPreset = availableEdidPresets.value.find((preset) => preset.hex.toLowerCase() === savedEdid)
     videoEdidChoice.value = isDefaultEdid ? 'default' : savedPreset ? savedPreset.id : 'custom'
     config.value = {
       video_device: video.device || '',

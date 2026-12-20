@@ -782,6 +782,7 @@ impl CaptureStream {
         // 零拷贝 DMABUF 采集的缓冲本来就是 GEM，直接复用其 fd，不做 EXPBUF。
         // 必须在 lease 创建前取：lease 的闭包按 &self 借用，之后不能再改 self。
         if !native_hdmi
+            && self.bridge_kind.is_none()
             && self.memory_type == MemoryType::Mmap
             && dmabuf_reuse_enabled()
             && self.dmabuf_cache.is_none()
@@ -871,9 +872,17 @@ impl CaptureStream {
         // cache DMA attachments without usable per-frame CPU-access sync hooks.
         // A fresh export object forces a fresh device mapping of this completed
         // frame. Reuse the actual capture allocation, not a stale attachment.
+        // Only UVC (no CSI bridge) needs a fresh export per frame. For RK628
+        // CSI the dmabuf is a coherent DRM/GEM allocation imported once by
+        // DmaEncoder::new(); passing fresh_fd every frame makes MPP
+        // mpp_buffer_put + mpp_buffer_import on each frame, which on 2K/4K
+        // buffers can occasionally corrupt the top macroblock rows.
         let fresh_fd = if let Some(fd) = cached_fd {
             Some(fd)
-        } else if !native_hdmi && self.memory_type == MemoryType::Mmap {
+        } else if !native_hdmi
+            && self.bridge_kind.is_none()
+            && self.memory_type == MemoryType::Mmap
+        {
             Some(
                 ioctl::expbuf(
                     &self.fd,

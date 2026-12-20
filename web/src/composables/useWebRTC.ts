@@ -170,6 +170,8 @@ function createPeerConnection(iceServers: RTCIceServer[]): RTCPeerConnection {
   const pc = new RTCPeerConnection(config)
 
   pc.onconnectionstatechange = () => {
+    // 旧 PeerConnection 的延迟事件（closed/disconnected 等）不能覆盖新连接状态
+    if (pc !== peerConnection) return
     switch (pc.connectionState) {
       case 'connecting':
         state.value = 'connecting'
@@ -196,6 +198,7 @@ function createPeerConnection(iceServers: RTCIceServer[]): RTCPeerConnection {
   }
 
   pc.onicecandidate = async (event) => {
+    if (pc !== peerConnection) return
     if (!event.candidate) {
       return
     }
@@ -225,6 +228,7 @@ function createPeerConnection(iceServers: RTCIceServer[]): RTCPeerConnection {
   }
 
   pc.ontrack = (event) => {
+    if (pc !== peerConnection) return
     const track = event.track
 
     if (track.kind === 'video') {
@@ -238,6 +242,7 @@ function createPeerConnection(iceServers: RTCIceServer[]): RTCPeerConnection {
   }
 
   pc.ondatachannel = (event) => {
+    if (pc !== peerConnection) return
     setupDataChannel(event.channel)
   }
 
@@ -522,6 +527,11 @@ async function connect(): Promise<boolean> {
         if (waited >= timeoutForState) break
 
         if (pcState === 'connected') {
+          // 轮询可能早于 onconnectionstatechange 回调，主动补齐状态，
+          // 避免画面已经渲染但全局 state 还停在 connecting（顶部状态栏一直“连接中”）。
+          state.value = 'connected'
+          error.value = null
+          startStatsCollection()
           setConnectStage('connected', { sessionId, waited })
           isConnecting = false
           return true

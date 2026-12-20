@@ -432,8 +432,10 @@ const videoStatus = computed<ConnectionStatus>(() => {
       if (h264Direct.state.value === 'failed') return 'error'
       return 'connecting'
     }
-    if (webrtc.isConnecting.value) return 'connecting'
     if (webrtc.isConnected.value) return 'connected'
+    // 画面已经可用但 WebRTC 状态事件偶发滞后时，按已实际出图处理
+    if (webrtcElementUsable.value && streamSignalState.value === 'ok') return 'connected'
+    if (webrtc.isConnecting.value) return 'connecting'
   }
   if (videoMode.value === 'mjpeg' && mjpegFrameReceived.value) return 'connected'
   if (systemStore.stream?.online) return 'connected'
@@ -3619,6 +3621,12 @@ watch(microphoneTransferEnabled, enabled => {
 onMounted(async () => {
   await refreshUacAvailability()
 
+  // 先等 /stream/start 完成再订阅 WebSocket：订阅后服务端会立刻回放
+  // system.device_info，触发 restoreInitialMode() 并发创建 WebRTC 会话；
+  // 与 stream_start 的配置同步竞争时，新会话可能刚建立就被关闭重建，
+  // 表现为刷新页面后视频出来 1~2 秒又自动重连。
+  await systemStore.startStream().catch(() => {})
+
   consoleEvents.subscribe()
 
   watch([wsConnected, wsNetworkError], ([connected, netError], [_prevConnected, prevNetError]) => {
@@ -3632,8 +3640,6 @@ onMounted(async () => {
   watch([() => hidWs.connected.value, () => hidWs.networkError.value], ([connected, netError]) => {
     systemStore.updateHidWsConnection(connected, netError)
   }, { immediate: true })
-
-  await systemStore.startStream().catch(() => {})
   void refreshServerFps()
   if (serverFpsTimer) clearInterval(serverFpsTimer)
   serverFpsTimer = setInterval(() => { void refreshServerFps() }, 1000)

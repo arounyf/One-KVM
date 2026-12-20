@@ -50,11 +50,21 @@ package_arch() {
     mkdir -p "$PKG_DIR/DEBIAN"
     mkdir -p "$PKG_DIR/usr/bin"
     mkdir -p "$PKG_DIR/etc/one-kvm/ventoy"
+    mkdir -p "$PKG_DIR/etc/sysctl.d"
     mkdir -p "$PKG_DIR/lib/systemd/system"
 
     # Copy binary
     cp "$BINARY_PATH" "$PKG_DIR/usr/bin/one-kvm"
     chmod 755 "$PKG_DIR/usr/bin/one-kvm"
+
+    # 2K/4K 关键帧 RTP 突发容易打满默认 212KB UDP 发送缓冲并触发
+    # SndbufErrors 丢包；提高发送缓冲余量，降低高码率突发丢包风险。
+    cat > "$PKG_DIR/etc/sysctl.d/99-one-kvm-udp.conf" <<'SYSCTL'
+# Raise UDP send buffer for WebRTC RTP bursts (2K/4K keyframes).
+net.core.wmem_default = 4194304
+net.core.wmem_max = 4194304
+SYSCTL
+    chmod 644 "$PKG_DIR/etc/sysctl.d/99-one-kvm-udp.conf"
 
     # Copy and process ventoy resources (decompress .xz files)
     if [ -d "$PROJECT_DIR/libs/ventoy-img-rs/resources" ]; then
@@ -83,6 +93,9 @@ set -e
 
 case "$1" in
     configure)
+        if [ -f /etc/sysctl.d/99-one-kvm-udp.conf ]; then
+            sysctl -p /etc/sysctl.d/99-one-kvm-udp.conf >/dev/null 2>&1 || true
+        fi
         # Enable and start service
         if [ -f /lib/systemd/system/one-kvm.service ]; then
             systemctl enable one-kvm

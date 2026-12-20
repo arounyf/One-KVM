@@ -319,7 +319,12 @@ impl VideoStreamManager {
             }
         }
 
-        self.sync_webrtc_capture_source("for WebRTC ensure").await;
+        // 已有 pipeline（可能处于 source-following 协商分辨率，如 2K/4K）时
+        // 不能再用 MJPEG 保存的配置去 update_video_config：那会判定为配置变化、
+        // 关闭所有 WebRTC 会话并重建 pipeline，导致刷新页面后 1~2 秒莫名重连。
+        if self.webrtc_streamer.get_pipeline_config().await.is_none() {
+            self.sync_webrtc_capture_source("for WebRTC ensure").await;
+        }
 
         Ok(())
     }
@@ -541,7 +546,12 @@ impl VideoStreamManager {
                     self.streamer.init_auto().await?;
                 }
 
-                self.sync_webrtc_capture_source("before start").await;
+                // 保留正在运行 pipeline 的协商分辨率；仅在还没有 pipeline 时
+                // 才从 streamer 保存配置同步，避免前端每次刷新调用 /stream/start
+                // 时把已对齐到源端（2K/4K）的 WebRTC 会话关掉重建。
+                if self.webrtc_streamer.get_pipeline_config().await.is_none() {
+                    self.sync_webrtc_capture_source("before start").await;
+                }
 
                 if crate::video::loopout::enabled() {
                     if let Err(error) = self
@@ -711,12 +721,15 @@ impl VideoStreamManager {
             }
         }
 
-        // 2. Synchronize WebRTC config with capture config
+        // 2. Synchronize WebRTC config with capture config (only when no
+        // pipeline exists; otherwise keep its negotiated/source-following geometry)
         let (device_path, _, _, _, _) = self.streamer.current_capture_config().await;
-        self.sync_webrtc_capture_source("for encoded frame subscription")
-            .await;
         if device_path.is_none() {
             return None;
+        }
+        if self.webrtc_streamer.get_pipeline_config().await.is_none() {
+            self.sync_webrtc_capture_source("for encoded frame subscription")
+                .await;
         }
 
         // 3. Use WebRtcStreamer to ensure the shared video pipeline is running
