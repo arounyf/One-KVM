@@ -464,8 +464,8 @@ export default {
     connectionFailed: 'Connection Failed',
     connectionFailedDesc: 'Unable to connect to video stream, please refresh page or check device status',
     videoRestarting: 'Video stream is restarting',
-    switchingResolution: 'Switching resolution…',
-    switchingResolutionHint: 'Re-negotiating the HDMI signal, please wait…',
+    switchingResolution: 'Loading video…',
+    switchingResolutionHint: 'Waiting for the video signal, please wait…',
     streamError: 'Stream error',
     // Four canonical video states (backend StreamStateChanged: streaming /
     // no_signal / device_lost / device_busy).  `reason` provides optional
