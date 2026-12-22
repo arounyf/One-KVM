@@ -2124,6 +2124,10 @@ async function connectWebRTCOnly(codec: VideoMode = 'h264') {
     webrtcState: webrtc.state.value,
     sessionId: webrtc.sessionId.value,
   })
+  if (videoMode.value === codec && webrtc.isConnected.value && webrtc.videoTrack.value) {
+    videoLoading.value = false
+    return
+  }
   if (retryTimeoutId !== null) {
     clearTimeout(retryTimeoutId)
     retryTimeoutId = null
@@ -3543,6 +3547,15 @@ async function activateConsoleView() {
 
   if (!hidWs.connected.value) {
     hidWs.connect().catch(() => {})
+  }
+
+  // 首次进入控制台由 onMounted 先完成 /stream/start 和 WebSocket 订阅，
+  // 再通过 restoreInitialMode 发起连接。若在 onActivated 里提前连接，
+  // 会与 onMounted 的 restoreInitialMode 竞争，第二次 connectWebRTCOnly
+  // 虽然复用同一 WebRTC 会话，但会重新设置 videoLoading 并重绑 video，
+  // 表现为画面出来后“又重连了一次”。
+  if (!initialModeRestoreDone && !initialModeRestoreInProgress) {
+    return
   }
 
   if (videoMode.value !== 'mjpeg' && webrtc.videoTrack.value) {
