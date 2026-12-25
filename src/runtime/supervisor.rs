@@ -20,7 +20,11 @@ impl RuntimeSupervisor {
         extensions: Arc<ExtensionManager>,
         config: ConfigStore,
     ) -> Self {
+        let web_sessions = state.sessions.clone();
+        let redfish_sessions = state.redfish_sessions.clone();
         let mut tasks = spawn_device_info_broadcaster(state.clone(), events);
+        tasks.push(tokio::spawn(async move { web_sessions.reap().await }));
+        tasks.push(tokio::spawn(async move { redfish_sessions.reap().await }));
         tasks.push(spawn_extension_health_check(extensions, config.clone()));
         tasks.push(spawn_hid_recovery_watchdog(state, config));
         Self { tasks }
@@ -185,7 +189,7 @@ async fn cleanup(state: &Arc<AppState>) {
     state.extensions.stop_all().await;
     tracing::info!("Extensions stopped");
 
-    state.remote_access.shutdown().await;
+    state.plugins.shutdown().await;
 
     if let Err(error) = state.stream_manager.stop().await {
         tracing::warn!("Failed to stop streamer: {}", error);

@@ -18,7 +18,7 @@ import { useTheme } from '@/composables/useTheme'
 import { useConsoleLayout } from '@/composables/useConsoleLayout'
 import { getUnifiedAudio } from '@/composables/useUnifiedAudio'
 import { getMicrophone } from '@/composables/useMicrophone'
-import { streamApi, hidApi, atxApi, atxConfigApi, authApi, uacApi } from '@/api'
+import { streamApi, hidApi, atxApi, atxConfigApi, uacApi } from '@/api'
 import { CanonicalKey, HidBackend } from '@/types/generated'
 import type { HidKeyboardEvent, HidMouseEvent } from '@/types/hid'
 import { keyboardEventToCanonicalKey, updateModifierMaskForKey } from '@/lib/keyboardMappings'
@@ -35,6 +35,8 @@ import type { VideoMode } from '@/components/VideoConfigPopover.vue'
 
 import StatusCard, { type StatusDetail, type ConnectionStatus } from '@/components/StatusCard.vue'
 import ActionBar from '@/components/ActionBar.vue'
+import { usePluginPolling } from '@/composables/usePluginPolling'
+import ChangePasswordDialog from '@/components/ChangePasswordDialog.vue'
 import ConsoleHeaderActions from '@/components/ConsoleHeaderActions.vue'
 import { provideConsoleAppearance } from '@/composables/useConsoleAppearance'
 import ConsoleStatusSummary, { type ConsoleStatusItem } from '@/components/ConsoleStatusSummary.vue'
@@ -55,15 +57,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import {
   MonitorOff,
   RefreshCw,
   LogOut,
@@ -71,12 +64,12 @@ import {
   Moon,
   ChevronDown,
   KeyRound,
-  Loader2,
   Settings,
   X,
 } from 'lucide-vue-next'
 
 const { t, te } = useI18n()
+usePluginPolling()
 const router = useRouter()
 const systemStore = useSystemStore()
 const configStore = useConfigStore()
@@ -253,7 +246,9 @@ const clientsStats = ref<Record<string, ClientStat>>({})
 const myClientId = generateUUID()
 
 const mouseMode = ref<'absolute' | 'relative'>('absolute')
-const pressedKeys = ref<CanonicalKey[]>([])
+const physicalPressedKeys = ref<CanonicalKey[]>([])
+const virtualPressedKeys = ref<CanonicalKey[]>([])
+const pressedKeys = computed(() => [...new Set([...physicalPressedKeys.value, ...virtualPressedKeys.value])])
 const keyboardLed = computed(() => ({
   capsLock: systemStore.hid?.ledState.capsLock ?? false,
   numLock: systemStore.hid?.ledState.numLock ?? false,
@@ -402,10 +397,6 @@ const virtualKeyboardConsumerEnabled = computed(() => {
 })
 
 const changePasswordDialogOpen = ref(false)
-const currentPassword = ref('')
-const newPassword = ref('')
-const confirmPassword = ref('')
-const changingPassword = ref(false)
 
 const ttydStatus = ref<{ available: boolean; running: boolean } | null>(null)
 const showTerminalDialog = ref(false)
@@ -2553,37 +2544,6 @@ async function logout() {
   router.push('/login')
 }
 
-async function handleChangePassword() {
-  if (!newPassword.value || !confirmPassword.value) {
-    toast.error(t('auth.passwordRequired'))
-    return
-  }
-
-  if (newPassword.value !== confirmPassword.value) {
-    toast.error(t('auth.passwordMismatch'))
-    return
-  }
-
-  if (newPassword.value.length < 4) {
-    toast.error(t('auth.passwordTooShort'))
-    return
-  }
-
-  changingPassword.value = true
-  try {
-    await authApi.changePassword(currentPassword.value, newPassword.value)
-
-    currentPassword.value = ''
-    newPassword.value = ''
-    confirmPassword.value = ''
-    changePasswordDialogOpen.value = false
-  } catch (e) {
-    console.info('[ChangePassword] Failed:', e)
-  } finally {
-    changingPassword.value = false
-  }
-}
-
 function openTerminal() {
   if (!showTerminal.value) return
   if (!ttydStatus.value?.running) return
@@ -2622,18 +2582,26 @@ async function handleWol(mac: string) {
   }
 }
 
-function handleHidError(_error: any, _operation: string) {
+let lastHidErrorAt = 0
+function handleHidError(_error: unknown, _operation: string) {
+  const now = Date.now()
+  if (now - lastHidErrorAt < 2000) return
+  lastHidErrorAt = now
+  toast.error('Input connection unavailable', {
+    description: 'Input was not sent. Wait for the HID connection to recover.',
+  })
 }
 
 async function transmitKeyboardEvent(type: 'down' | 'up', key: CanonicalKey, modifier?: number) {
-  if (videoMode.value !== 'mjpeg' && webrtc.dataChannelReady.value) {
+  if (videoMode.value !== 'mjpeg') {
     const event: HidKeyboardEvent = {
       type: type === 'down' ? 'keydown' : 'keyup',
       key,
       modifier,
     }
     const sent = webrtc.sendKeyboard(event)
-    if (sent) return
+    if (!sent) throw new Error('Input connection unavailable')
+    return // Do not switch transports midway through a gesture.
   }
   await hidApi.keyboard(type, key, modifier)
 }
@@ -2655,8 +2623,8 @@ async function executeShortcut(shortcut: KeyboardShortcut) {
   const controller = new AbortController()
   shortcutController = controller
   shortcutBusy.value = true
-  // Unlike the low-latency WebRTC channel (limited retransmissions), WebSocket
-  // delivers the whole chord reliably and in order, independent of video mode.
+  // Keep each shortcut chord on one reliable ordered WebSocket connection,
+  // independent of video mode.
   try {
     await executeKeyboardShortcut(shortcut, async (type, key, modifier) => {
       if (type === 'down' && hidStatus.value !== 'connected') throw new Error('HID disconnected')
@@ -2706,7 +2674,7 @@ async function toggleKeyboardLock(key: CanonicalKey.CapsLock | CanonicalKey.NumL
 }
 
 function sendMouseEvent(data: { type: 'move' | 'move_abs' | 'down' | 'up' | 'scroll'; x?: number; y?: number; button?: 'left' | 'right' | 'middle'; scroll?: number }) {
-  if (videoMode.value !== 'mjpeg' && webrtc.dataChannelReady.value) {
+  if (videoMode.value !== 'mjpeg') {
     const event: HidMouseEvent = {
       type: data.type === 'move_abs' ? 'moveabs' : data.type,
       x: data.x,
@@ -2715,7 +2683,8 @@ function sendMouseEvent(data: { type: 'move' | 'move_abs' | 'down' | 'up' | 'scr
       scroll: data.scroll,
     }
     const sent = webrtc.sendMouse(event)
-    if (sent) return
+    if (!sent) handleHidError(null, 'mouse')
+    return // Do not switch transports midway through a gesture.
   }
   hidApi.mouse(data).catch(err => handleHidError(err, `mouse ${data.type}`))
 }
@@ -2758,8 +2727,8 @@ function handleKeyDown(e: KeyboardEvent) {
     return
   }
 
-  if (!pressedKeys.value.includes(canonicalKey)) {
-    pressedKeys.value = [...pressedKeys.value, canonicalKey]
+  if (!physicalPressedKeys.value.includes(canonicalKey)) {
+    physicalPressedKeys.value = [...physicalPressedKeys.value, canonicalKey]
   }
 
   const modifierMask = updateModifierMaskForKey(activeModifierMask.value, canonicalKey, true)
@@ -2772,7 +2741,7 @@ function handleKeyUp(e: KeyboardEvent) {
   const canonicalKey = keyboardEventToCanonicalKey(e.code, e.key)
   // A local Tab/Enter can move focus before keyup. Only release keys whose
   // keydown was actually forwarded; do release them after focus moves away.
-  if (canonicalKey === undefined || !pressedKeys.value.includes(canonicalKey)) return
+  if (canonicalKey === undefined || !physicalPressedKeys.value.includes(canonicalKey)) return
   const localShortcut = document.querySelector('[data-keyboard-shortcuts]')
     || (e.target instanceof Element && e.target.closest('[data-shortcut-surface]'))
   if (!localShortcut && shouldBlockKey(e)) {
@@ -2780,11 +2749,14 @@ function handleKeyUp(e: KeyboardEvent) {
     e.stopPropagation()
   }
 
-  pressedKeys.value = pressedKeys.value.filter(k => k !== canonicalKey)
+  releasePhysicalKey(canonicalKey)
+}
 
-  const modifierMask = updateModifierMaskForKey(activeModifierMask.value, canonicalKey, false)
+function releasePhysicalKey(key: CanonicalKey) {
+  physicalPressedKeys.value = physicalPressedKeys.value.filter(k => k !== key)
+  const modifierMask = updateModifierMaskForKey(activeModifierMask.value, key, false)
   activeModifierMask.value = modifierMask
-  sendKeyboardEvent('up', canonicalKey, modifierMask)
+  sendKeyboardEvent('up', key, modifierMask)
 }
 
 function getActiveVideoElement(): HTMLImageElement | HTMLVideoElement | HTMLCanvasElement | null {
@@ -2994,7 +2966,7 @@ function schedulePendingTouchTap(mode: 'absolute' | 'relative', x: number, y: nu
   pendingTouchTap = tap
 }
 
-function clearTouchPointer() {
+function clearTouchPointer(releaseButton = true) {
   const activePointer = touchPointer
   touchPointer = null
 
@@ -3014,14 +2986,14 @@ function clearTouchPointer() {
     }
   }
 
-  if (activePointer.leftButtonDown) {
+  if (releaseButton && activePointer.leftButtonDown) {
     flushPendingMouseMovesImmediately()
     sendMouseEvent({ type: 'up', button: 'left' })
   }
 }
 
-function resetTouchInput() {
-  clearTouchPointer()
+function resetTouchInput(releaseButton = true) {
+  clearTouchPointer(releaseButton)
   clearPendingTouchTap(false)
 }
 
@@ -3450,13 +3422,34 @@ function handleFullscreenChange() {
 function handleBlur() {
   cancelShortcut()
   resetTouchInput()
-  pressedKeys.value = []
-  activeModifierMask.value = 0
+  // A system shortcut can move focus before the browser delivers keyup.
+  for (const key of physicalPressedKeys.value.slice().reverse()) {
+    releasePhysicalKey(key)
+  }
+  virtualPressedKeys.value = []
   if (pressedMouseButton.value !== null) {
     const button = pressedMouseButton.value
     pressedMouseButton.value = null
     sendMouseEvent({ type: 'up', button })
   }
+}
+
+watch(
+  () => videoMode.value === 'mjpeg' ? hidWs.connected.value : webrtc.dataChannelReady.value,
+  (ready, wasReady) => {
+    if (ready || !wasReady) return
+    resetTouchInput(false)
+    physicalPressedKeys.value = []
+    virtualPressedKeys.value = []
+    activeModifierMask.value = 0
+    pressedMouseButton.value = null
+    pendingMouseMove = null
+    accumulatedDelta = { x: 0, y: 0 }
+  },
+)
+
+function handleVisibilityChange() {
+  if (document.hidden) handleBlur()
 }
 
 function handleCursorVisibilityChange(e: Event) {
@@ -3513,6 +3506,7 @@ function registerInteractionListeners() {
   window.addEventListener('hidMouseSendIntervalChanged', handleMouseSendIntervalChange as EventListener)
   window.addEventListener('storage', handleMouseSendIntervalStorage)
 
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   document.addEventListener('pointerlockchange', handlePointerLockChange)
   document.addEventListener('pointerlockerror', handlePointerLockError)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
@@ -3531,6 +3525,7 @@ function unregisterInteractionListeners() {
   window.removeEventListener('hidMouseSendIntervalChanged', handleMouseSendIntervalChange as EventListener)
   window.removeEventListener('storage', handleMouseSendIntervalStorage)
 
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   document.removeEventListener('pointerlockchange', handlePointerLockChange)
   document.removeEventListener('pointerlockerror', handlePointerLockError)
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
@@ -3590,13 +3585,13 @@ function handleToggleVirtualKeyboard() {
 }
 
 function handleVirtualKeyDown(key: CanonicalKey) {
-  if (!pressedKeys.value.includes(key)) {
-    pressedKeys.value = [...pressedKeys.value, key]
+  if (!virtualPressedKeys.value.includes(key)) {
+    virtualPressedKeys.value = [...virtualPressedKeys.value, key]
   }
 }
 
 function handleVirtualKeyUp(key: CanonicalKey) {
-  pressedKeys.value = pressedKeys.value.filter(k => k !== key)
+  virtualPressedKeys.value = virtualPressedKeys.value.filter(k => k !== key)
 }
 
 function handleToggleMouseMode() {
@@ -4222,54 +4217,7 @@ onUnmounted(() => {
       @toggle-lock="toggleKeyboardLock"
     />
     <TerminalDialog v-if="showTerminal" v-model:open="showTerminalDialog" />
-    <Dialog v-model:open="changePasswordDialogOpen">
-      <DialogContent class="w-[95vw] max-w-md">
-        <DialogHeader>
-          <DialogTitle>{{ t('auth.changePassword') }}</DialogTitle>
-        </DialogHeader>
-        <div class="space-y-3 sm:space-y-4 py-2 sm:py-4">
-          <div class="space-y-2">
-            <Label for="currentPassword">{{ t('auth.currentPassword') }}</Label>
-            <Input
-              id="currentPassword"
-              v-model="currentPassword"
-              type="password"
-              autocomplete="current-password"
-              :placeholder="t('auth.currentPasswordPlaceholder')"
-            />
-          </div>
-          <div class="space-y-2">
-            <Label for="newPassword">{{ t('auth.newPassword') }}</Label>
-            <Input
-              id="newPassword"
-              v-model="newPassword"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="t('auth.newPasswordPlaceholder')"
-            />
-          </div>
-          <div class="space-y-2">
-            <Label for="confirmPassword">{{ t('auth.confirmPassword') }}</Label>
-            <Input
-              id="confirmPassword"
-              v-model="confirmPassword"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="t('auth.confirmPasswordPlaceholder')"
-            />
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" @click="changePasswordDialogOpen = false">
-            {{ t('common.cancel') }}
-          </Button>
-          <Button @click="handleChangePassword" :disabled="changingPassword">
-            <Loader2 v-if="changingPassword" class="size-4 mr-2 animate-spin" />
-            {{ t('common.confirm') }}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <ChangePasswordDialog v-model:open="changePasswordDialogOpen" />
 
   </div>
 </template>

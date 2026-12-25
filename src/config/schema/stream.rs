@@ -17,82 +17,6 @@ pub enum StreamMode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 #[derive(Default)]
-pub enum RtspCodec {
-    #[default]
-    H264,
-    H265,
-}
-
-#[typeshare]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-#[derive(Default)]
-pub enum VncEncoding {
-    #[default]
-    TightJpeg,
-    H264,
-}
-
-#[typeshare]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct VncConfig {
-    pub enabled: bool,
-    pub bind: String,
-    pub port: u16,
-    pub encoding: VncEncoding,
-    pub allow_one_client: bool,
-    #[typeshare(skip)]
-    pub password: Option<String>,
-}
-
-impl Default for VncConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            bind: "0.0.0.0".to_string(),
-            port: 5900,
-            encoding: VncEncoding::TightJpeg,
-            allow_one_client: true,
-            password: None,
-        }
-    }
-}
-
-#[typeshare]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RtspConfig {
-    pub enabled: bool,
-    pub bind: String,
-    pub port: u16,
-    pub path: String,
-    pub allow_one_client: bool,
-    pub codec: RtspCodec,
-    pub username: Option<String>,
-    #[typeshare(skip)]
-    pub password: Option<String>,
-}
-
-impl Default for RtspConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            bind: "0.0.0.0".to_string(),
-            port: 8554,
-            path: "live".to_string(),
-            allow_one_client: true,
-            codec: RtspCodec::H264,
-            username: None,
-            password: None,
-        }
-    }
-}
-
-#[typeshare]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-#[derive(Default)]
 pub enum EncoderType {
     #[default]
     Auto,
@@ -160,9 +84,11 @@ impl BitrateProfiles {
 #[serde(default)]
 pub struct StreamConfig {
     pub mode: StreamMode,
+    pub keep_capture_alive: bool,
     pub encoder: EncoderType,
     pub bitrate_preset: BitratePreset,
     pub bitrate_profiles: BitrateProfiles,
+    pub webrtc_udp_port_range: Option<String>,
     pub stun_server: Option<String>,
     pub turn_server: Option<String>,
     pub turn_username: Option<String>,
@@ -179,9 +105,11 @@ impl Default for StreamConfig {
     fn default() -> Self {
         Self {
             mode: StreamMode::Mjpeg,
+            keep_capture_alive: false,
             encoder: EncoderType::Auto,
             bitrate_preset: BitratePreset::Balanced,
             bitrate_profiles: BitrateProfiles::default(),
+            webrtc_udp_port_range: None,
             stun_server: None,
             turn_server: None,
             turn_username: None,

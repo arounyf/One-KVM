@@ -551,6 +551,7 @@ struct CachedH26xParameterSets {
 
 /// Universal shared video pipeline
 pub struct SharedVideoPipeline {
+    capture_keep_alive: crate::video::capture_keep_alive::CaptureKeepAlive,
     pub(crate) snapshot_slot: crate::video::snapshot::SnapshotSlot,
     config: RwLock<SharedVideoPipelineConfig>,
     subscribers: ParkingRwLock<Vec<Arc<VideoSubscriber>>>,
@@ -602,6 +603,13 @@ pub struct SharedVideoPipeline {
 impl SharedVideoPipeline {
     /// Create a new shared video pipeline
     pub fn new(config: SharedVideoPipelineConfig) -> Result<Arc<Self>> {
+        Self::with_capture_keep_alive(config, Default::default())
+    }
+
+    pub(crate) fn with_capture_keep_alive(
+        config: SharedVideoPipelineConfig,
+        capture_keep_alive: crate::video::capture_keep_alive::CaptureKeepAlive,
+    ) -> Result<Arc<Self>> {
         info!(
             "Creating shared video pipeline: {} {}x{} @ {} (input: {})",
             config.output_codec,
@@ -616,6 +624,7 @@ impl SharedVideoPipeline {
         let (h264_profile_tx, h264_profile_rx) = watch::channel(None);
 
         let pipeline = Arc::new(Self {
+            capture_keep_alive,
             snapshot_slot: Default::default(),
             config: RwLock::new(config),
             subscribers: ParkingRwLock::new(Vec::new()),
@@ -1482,7 +1491,7 @@ impl SharedVideoPipeline {
                     // 里直接交给环出引擎），只是不进编码。
                     let loopout_only =
                         subscriber_count == 0 && crate::video::loopout::enabled();
-                    if subscriber_count == 0 && !loopout_only {
+                    if pipeline.capture_keep_alive.is_idle(subscriber_count) && !loopout_only {
                         if no_subscribers_since.is_none() {
                             no_subscribers_since = Some(Instant::now());
                             trace!("No subscribers, starting grace period timer");
@@ -2418,7 +2427,10 @@ mod tests {
             BitratePreset::Quality,
         ] {
             pipeline.set_bitrate_preset(preset).await.unwrap();
-            let PipelineCmd::SetBitrate { preset: received } = rx.try_recv().unwrap();
+            let received = match rx.try_recv().unwrap() {
+                PipelineCmd::SetBitrate { preset } => preset,
+                _ => panic!("expected SetBitrate command"),
+            };
             assert_eq!(received, preset);
             assert_eq!(pipeline.config().await.bitrate_preset, preset);
             // Rebuilt encoders must retain the preset's policy at the new FPS.

@@ -31,6 +31,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
     // WebTransport(QUIC)视频端点,幂等启动
     wt_video::spawn(state.clone());
 
+    #[cfg(feature = "redfish")]
     let redfish_router = {
         let config = state.config.get();
         if config.redfish.enabled {
@@ -148,63 +149,6 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             "/config/audio",
             patch(handlers::config::update_audio_config),
         )
-        // RustDesk configuration endpoints
-        .route(
-            "/config/rustdesk",
-            get(handlers::config::get_rustdesk_config),
-        )
-        .route(
-            "/config/rustdesk",
-            patch(handlers::config::update_rustdesk_config),
-        )
-        .route(
-            "/config/rustdesk/status",
-            get(handlers::config::get_rustdesk_status),
-        )
-        .route(
-            "/config/rustdesk/password",
-            get(handlers::config::get_device_password),
-        )
-        .route(
-            "/config/rustdesk/regenerate-id",
-            post(handlers::config::regenerate_device_id),
-        )
-        .route(
-            "/config/rustdesk/regenerate-password",
-            post(handlers::config::regenerate_device_password),
-        )
-        .route(
-            "/config/rustdesk/start",
-            post(handlers::config::start_rustdesk_service),
-        )
-        .route(
-            "/config/rustdesk/stop",
-            post(handlers::config::stop_rustdesk_service),
-        )
-        // VNC configuration endpoints
-        .route("/config/vnc", get(handlers::config::get_vnc_config))
-        .route("/config/vnc", patch(handlers::config::update_vnc_config))
-        .route("/config/vnc/status", get(handlers::config::get_vnc_status))
-        .route(
-            "/config/vnc/start",
-            post(handlers::config::start_vnc_service),
-        )
-        .route("/config/vnc/stop", post(handlers::config::stop_vnc_service))
-        // RTSP configuration endpoints
-        .route("/config/rtsp", get(handlers::config::get_rtsp_config))
-        .route("/config/rtsp", patch(handlers::config::update_rtsp_config))
-        .route(
-            "/config/rtsp/status",
-            get(handlers::config::get_rtsp_status),
-        )
-        .route(
-            "/config/rtsp/start",
-            post(handlers::config::start_rtsp_service),
-        )
-        .route(
-            "/config/rtsp/stop",
-            post(handlers::config::stop_rtsp_service),
-        )
         // Web server configuration
         .route("/config/web", get(handlers::config::get_web_config))
         .route("/config/web", patch(handlers::config::update_web_config))
@@ -216,19 +160,9 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             "/config/watchdog",
             patch(handlers::config::update_watchdog_config),
         )
-        .route(
-            "/config/mcp",
-            get(handlers::mcp_config).patch(handlers::mcp_update_config),
-        )
         // Auth configuration
         .route("/config/auth", get(handlers::config::get_auth_config))
         .route("/config/auth", patch(handlers::config::update_auth_config))
-        // Redfish configuration
-        .route("/config/redfish", get(handlers::config::get_redfish_config))
-        .route(
-            "/config/redfish",
-            patch(handlers::config::update_redfish_config),
-        )
         // System control
         .route("/system/restart", post(handlers::system_restart))
         .route("/system/reboot", post(handlers::host_reboot))
@@ -237,6 +171,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/update/upgrade", post(handlers::update_upgrade))
         .route("/update/status", get(handlers::update_status))
         .route("/update/base", get(handlers::update_base))
+        .route("/update/cancel", post(handlers::update_cancel))
         // ATX (Power Control) endpoints
         .route("/atx/status", get(handlers::atx_status))
         .route("/atx/power", post(handlers::atx_power))
@@ -258,33 +193,37 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route(
             "/extensions/{id}/logs",
             get(handlers::extensions::get_extension_logs),
-        )
-        .route(
-            "/extensions/ttyd/config",
-            patch(handlers::extensions::update_ttyd_config),
-        )
-        .route(
-            "/extensions/gostc/config",
-            patch(handlers::extensions::update_gostc_config),
-        )
-        .route(
-            "/extensions/easyfrp/config",
-            patch(handlers::extensions::update_easyfrp_config),
-        )
-        .route(
-            "/extensions/easytier/config",
-            patch(handlers::extensions::update_easytier_config),
-        )
-        .route(
-            "/extensions/frpc/config",
-            patch(handlers::extensions::update_frpc_config),
-        )
+        );
+
+    #[cfg(feature = "mcp")]
+    let user_routes = user_routes.route(
+        "/config/mcp",
+        get(handlers::mcp_config).patch(handlers::mcp_update_config),
+    );
+
+    #[cfg(feature = "terminal")]
+    let user_routes = user_routes
         // Terminal (ttyd) reverse proxy - WebSocket and HTTP
         .route("/terminal", get(handlers::terminal::terminal_index))
         .route("/terminal/", get(handlers::terminal::terminal_index))
         .route("/terminal/ws", get(handlers::terminal::terminal_ws))
         .route("/terminal/reset", post(handlers::terminal::terminal_reset))
         .route("/terminal/{*path}", get(handlers::terminal::terminal_proxy));
+
+    #[cfg(feature = "redfish")]
+    let user_routes = user_routes
+        // Redfish configuration
+        .route("/config/redfish", get(handlers::config::get_redfish_config))
+        .route(
+            "/config/redfish",
+            patch(handlers::config::update_redfish_config),
+        );
+
+    #[cfg(feature = "terminal")]
+    let user_routes = user_routes.route(
+        "/extensions/ttyd/config",
+        patch(handlers::extensions::update_ttyd_config),
+    );
 
     let user_routes = user_routes.route(
         "/system/openwrt",
@@ -355,7 +294,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
     };
 
     // Protected routes (all authenticated users)
-    let protected_routes = user_routes;
+    let protected_routes = user_routes.merge(crate::plugins::web::routes());
 
     // Stream endpoints (accessible with auth, but typically embedded in pages)
     let stream_routes = Router::new()
@@ -392,12 +331,17 @@ pub fn create_router(state: Arc<AppState>) -> Router {
     // Main router
     let main_router = Router::new()
         .nest("/api", api_routes)
-        .merge(crate::mcp::router(state.mcp.clone(), state.config.clone()))
         .merge(static_routes)
         .layer(TraceLayer::new_for_http())
         .layer(cors)
-        .with_state(state);
+        .with_state(state.clone());
+    #[cfg(feature = "mcp")]
+    let main_router =
+        main_router.merge(crate::mcp::router(state.mcp.clone(), state.config.clone()));
 
+    #[cfg(not(feature = "redfish"))]
+    return main_router;
+    #[cfg(feature = "redfish")]
     match redfish_router {
         Some(rf) => main_router.merge(rf),
         None => main_router,

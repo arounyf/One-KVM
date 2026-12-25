@@ -170,7 +170,7 @@ fn run(
     while pipeline.running_flag.load(Ordering::Acquire) {
         let subscriber_count = pipeline.subscriber_count();
         let loopout_only = subscriber_count == 0 && crate::video::loopout::enabled();
-        if subscriber_count == 0 && !loopout_only {
+        if pipeline.capture_keep_alive.is_idle(subscriber_count) && !loopout_only {
             if idle_since.get_or_insert_with(Instant::now).elapsed()
                 >= Duration::from_secs(AUTO_STOP_GRACE_PERIOD_SECS)
             {

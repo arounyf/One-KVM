@@ -37,3 +37,8 @@ pub async fn update_base(
 ) -> Json<crate::update::BaseStatusResponse> {
     Json(state.update.base_status().await)
 }
+
+pub async fn update_cancel(State(state): State<Arc<AppState>>) -> Result<Json<LoginResponse>> {
+    state.update.cancel_upgrade()?;
+    Ok(Json(LoginResponse { success: true, message: Some("Update cancellation requested".into()) }))
+}
