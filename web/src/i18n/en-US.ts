@@ -895,6 +895,8 @@ export default {
     featureVisibility: 'Feature Visibility',
     featureVisibilityDesc: 'Control which feature entry points are shown on the console page',
     pasteText: 'Paste Text',
+    videoSettings: 'Video Capture',
+    videoSettingsDesc: 'Select a capture device. Source-following inputs report their active mode automatically.',
     captureActivity: 'Capture Activity',
     keepCaptureAlive: 'Keep capture active after closing the browser',
     selectDevice: 'Select device...',

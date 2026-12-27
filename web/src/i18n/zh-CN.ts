@@ -894,6 +894,8 @@ export default {
     featureVisibility: '功能展示',
     featureVisibilityDesc: '控制控制台页面显示的功能入口',
     pasteText: '粘贴文本',
+    videoSettings: '视频采集',
+    videoSettingsDesc: '选择视频采集设备；输入跟随型设备会自动显示当前输入模式',
     captureActivity: '采集保活',
     keepCaptureAlive: '关闭网页后保持采集',
     selectDevice: '选择设备...',
