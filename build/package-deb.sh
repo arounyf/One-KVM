@@ -53,6 +53,12 @@ package_arch() {
     mkdir -p "$PKG_DIR/etc/sysctl.d"
     mkdir -p "$PKG_DIR/lib/systemd/system"
 
+    # tmux 持久终端配置（one-kvm 以 use_tmux 开关控制是否使用）
+    if [ -f "$PROJECT_DIR/build/tmux.conf" ]; then
+        cp "$PROJECT_DIR/build/tmux.conf" "$PKG_DIR/etc/one-kvm/tmux.conf"
+        chmod 644 "$PKG_DIR/etc/one-kvm/tmux.conf"
+    fi
+
     # Copy binary
     cp "$BINARY_PATH" "$PKG_DIR/usr/bin/one-kvm"
     chmod 755 "$PKG_DIR/usr/bin/one-kvm"
@@ -84,8 +90,13 @@ case "$1" in
         if [ -f /etc/sysctl.d/99-one-kvm-udp.conf ]; then
             sysctl -p /etc/sysctl.d/99-one-kvm-udp.conf >/dev/null 2>&1 || true
         fi
+        # 清理旧版 ttyd 命令文件/drop-in（tmux 启动命令已内置到 one-kvm）
+        rm -f /etc/systemd/system/one-kvm.service.d/ttyd-command.conf \
+              /etc/one-kvm/ttyd-command.json \
+              /etc/one-kvm-tmux.conf
         # Enable and start service
         if [ -f /lib/systemd/system/one-kvm.service ]; then
+            systemctl daemon-reload || true
             systemctl enable one-kvm
             systemctl start one-kvm || true
         fi

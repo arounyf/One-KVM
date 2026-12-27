@@ -1174,6 +1174,7 @@ export default {
       clear: '清空终端',
       clearConfirm: '确定清空终端？正在运行的任务会被终止。',
       shell: 'Shell',
+      useTmux: '使用 tmux 持久会话',
     },
     rustdesk: {
       title: 'RustDesk 远程',

@@ -66,6 +66,8 @@ impl ExtensionStatus {
 pub struct TtydConfig {
     pub enabled: bool,
     pub shell: String,
+    /// 是否通过 tmux 启动持久终端会话（默认开启；tmux 不可用时回退到 shell）
+    pub use_tmux: bool,
 }
 
 impl Default for TtydConfig {
@@ -73,6 +75,7 @@ impl Default for TtydConfig {
         Self {
             enabled: false,
             shell: software::default_ttyd_shell().to_string(),
+            use_tmux: true,
         }
     }
 }

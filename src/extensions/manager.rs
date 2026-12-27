@@ -14,6 +14,10 @@ const LOG_BUFFER_SIZE: usize = 200;
 
 #[cfg(unix)]
 pub const TTYD_SOCKET_PATH: &str = "/var/run/one-kvm/ttyd.sock";
+#[cfg(unix)]
+const TTYD_TMUX_CONF_PATH: &str = "/etc/one-kvm/tmux.conf";
+#[cfg(unix)]
+const TTYD_TMUX_SESSION: &str = "one-kvm";
 
 #[cfg(windows)]
 pub const TTYD_TCP_ADDR: &str = "127.0.0.1:7681";
@@ -246,13 +250,8 @@ impl ExtensionManager {
     ) -> Result<ExtensionLaunch, String> {
         let args = match id {
             ExtensionId::Ttyd => {
-                let c = &config.ttyd;
-
                 let mut args = Self::build_ttyd_listen_args().await?;
-                let command = match Self::ttyd_command_override()? {
-                    Some(command) => command,
-                    None => vec![c.shell.clone()],
-                };
+                let command = Self::build_ttyd_command(&config.ttyd);
                 if command.is_empty() || !Self::command_available(&command[0]) {
                     let name = command.first().cloned().unwrap_or_default();
                     let err = format!("ttyd command not found: {name}");
@@ -267,37 +266,36 @@ impl ExtensionManager {
         Ok(ExtensionLaunch { args })
     }
 
-    /// 系统层覆盖：drop-in 设置 ONE_KVM_TTYD_COMMAND_FILE 指向 JSON 字符串数组。
-    /// 不写数据库，官方 one-kvm 切回来时不会因为多余字段报错。
-    fn ttyd_command_override() -> Result<Option<Vec<String>>, String> {
-        let Some(path) = std::env::var_os("ONE_KVM_TTYD_COMMAND_FILE") else {
-            return Ok(None);
+    /// 根据 use_tmux 选择 ttyd 启动命令：
+    /// - use_tmux=true 且系统存在 tmux：tmux -f /etc/one-kvm/tmux.conf new -A -s one-kvm <shell>
+    /// - 否则：直接执行 <shell>
+    fn build_ttyd_command(c: &TtydConfig) -> Vec<String> {
+        let shell = if c.shell.trim().is_empty() {
+            super::software::default_ttyd_shell().to_string()
+        } else {
+            c.shell.trim().to_string()
         };
-        let data = std::fs::read_to_string(&path).map_err(|e| {
-            let msg = format!(
-                "failed to read ttyd command file {}: {e}",
-                path.to_string_lossy()
-            );
-            tracing::error!("{msg}");
-            msg
-        })?;
-        let command: Vec<String> = serde_json::from_str(&data).map_err(|e| {
-            let msg = format!(
-                "failed to parse ttyd command file {}: {e}",
-                path.to_string_lossy()
-            );
-            tracing::error!("{msg}");
-            msg
-        })?;
-        if command.is_empty() {
-            let msg = format!(
-                "ttyd command file {} is empty",
-                path.to_string_lossy()
-            );
-            tracing::error!("{msg}");
-            return Err(msg);
+
+        #[cfg(unix)]
+        if c.use_tmux {
+            if Self::command_available("tmux") {
+                let mut command = vec!["tmux".to_string()];
+                if Path::new(TTYD_TMUX_CONF_PATH).exists() {
+                    command.push("-f".to_string());
+                    command.push(TTYD_TMUX_CONF_PATH.to_string());
+                }
+                command.extend(
+                    ["new", "-A", "-s", TTYD_TMUX_SESSION]
+                        .iter()
+                        .map(|s| s.to_string()),
+                );
+                command.push(shell);
+                return command;
+            }
+            tracing::warn!("use_tmux=true but tmux not found, falling back to shell");
         }
-        Ok(Some(command))
+
+        vec![shell]
     }
 
     fn command_available(command: &str) -> bool {

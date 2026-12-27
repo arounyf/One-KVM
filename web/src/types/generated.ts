@@ -275,6 +275,7 @@ export interface McpConfig {
 export interface TtydConfig {
 	enabled: boolean;
 	shell: string;
+	use_tmux: boolean;
 }
 
 export interface ExtensionsConfig {
@@ -676,6 +677,7 @@ export interface StreamConfigUpdate {
 
 export interface TtydConfigUpdate {
 	enabled?: boolean;
+	use_tmux?: boolean;
 }
 
 export interface VideoConfigUpdate {

@@ -322,7 +322,7 @@ const showLogs = ref<Record<string, boolean>>({
 const showTerminalDialog = ref(false)
 
 const extConfig = ref({
-  ttyd: { enabled: false },
+  ttyd: { enabled: false, use_tmux: true },
 })
 
 const { copy: clipboardCopy } = useClipboard()
@@ -967,7 +967,7 @@ async function loadExtensions(only?: ExtensionConfigId) {
     extensions.value = await extensionsApi.getAll()
     if (extensions.value && (!only || only === 'ttyd')) {
       const ttyd = extensions.value.ttyd.config
-      extConfig.value.ttyd = { enabled: ttyd.enabled }
+      extConfig.value.ttyd = { enabled: ttyd.enabled, use_tmux: ttyd.use_tmux }
     }
   } catch {
   } finally {
@@ -3043,6 +3043,13 @@ watch(isWindows, () => {
                       <Label>{{ t('extensions.autoStart') }}</Label>
                       <Switch
                         v-model="extConfig.ttyd.enabled"
+                        :disabled="isExtRunning(extensions?.ttyd?.status)"
+                      />
+                    </div>
+                    <div class="settings-toggle flex items-center justify-between">
+                      <Label>{{ t('extensions.ttyd.useTmux') }}</Label>
+                      <Switch
+                        v-model="extConfig.ttyd.use_tmux"
                         :disabled="isExtRunning(extensions?.ttyd?.status)"
                       />
                     </div>

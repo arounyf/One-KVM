@@ -112,6 +112,7 @@ pub async fn get_extension_logs(
 #[derive(Debug, Deserialize)]
 pub struct TtydConfigUpdate {
     pub enabled: Option<bool>,
+    pub use_tmux: Option<bool>,
 }
 
 #[cfg(feature = "terminal")]
@@ -119,7 +120,9 @@ pub async fn update_ttyd_config(
     State(state): State<Arc<AppState>>,
     Json(req): Json<TtydConfigUpdate>,
 ) -> Result<Json<TtydConfig>> {
-    let was_enabled = state.config.get().extensions.ttyd.enabled;
+    let current = state.config.get();
+    let was_enabled = current.extensions.ttyd.enabled;
+    let was_use_tmux = current.extensions.ttyd.use_tmux;
 
     state
         .config
@@ -128,15 +131,28 @@ pub async fn update_ttyd_config(
             if let Some(enabled) = req.enabled {
                 ttyd.enabled = enabled;
             }
+            if let Some(use_tmux) = req.use_tmux {
+                ttyd.use_tmux = use_tmux;
+            }
         })
         .await?;
 
     let new_config = state.config.get();
     let is_enabled = new_config.extensions.ttyd.enabled;
+    let use_tmux_changed = was_use_tmux != new_config.extensions.ttyd.use_tmux;
 
     if was_enabled && !is_enabled {
         state.extensions.stop(ExtensionId::Ttyd).await.ok();
     } else if !was_enabled && is_enabled {
+        if state.extensions.check_available(ExtensionId::Ttyd) {
+            state
+                .extensions
+                .start(ExtensionId::Ttyd, &new_config.extensions)
+                .await
+                .ok();
+        }
+    } else if was_enabled && is_enabled && use_tmux_changed {
+        state.extensions.stop(ExtensionId::Ttyd).await.ok();
         if state.extensions.check_available(ExtensionId::Ttyd) {
             state
                 .extensions

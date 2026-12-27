@@ -1175,6 +1175,7 @@ export default {
       clear: 'Clear Terminal',
       clearConfirm: 'Clear the terminal? Running tasks will be terminated.',
       shell: 'Shell',
+      useTmux: 'Use tmux persistent session',
     },
     rustdesk: {
       title: 'RustDesk Remote',
