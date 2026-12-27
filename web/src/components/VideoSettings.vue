@@ -6,7 +6,6 @@ import { Loader2, Save } from 'lucide-vue-next'
 import { streamApi, type EncoderBackendInfo } from '@/api'
 import { EncoderType, VideoDecoderMode } from '@/types/generated'
 import { useConfigStore } from '@/stores/config'
-import CaptureActivityControl from '@/components/CaptureActivityControl.vue'
 import CardTitle from '@/components/SettingsCardTitle.vue'
 import { Card, CardHeader, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -106,8 +105,6 @@ watch(() => props.active, async (active) => {
 <template>
 <!-- Video Section -->
 <div v-show="active" class="space-y-4">
-  <CaptureActivityControl :active="active" />
-
   <!-- Encoder Settings -->
   <Card>
     <CardHeader class="settings-card-heading"

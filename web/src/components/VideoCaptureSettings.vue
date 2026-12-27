@@ -11,6 +11,7 @@ import { edidPresets } from '@/lib/edidPresets'
 import { useConfigStore } from '@/stores/config'
 import { useVideoDeviceConfiguration } from '@/composables/useVideoDeviceConfiguration'
 import VideoInputFields from '@/components/VideoInputFields.vue'
+import CaptureActivityControl from '@/components/CaptureActivityControl.vue'
 import CardTitle from '@/components/SettingsCardTitle.vue'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
@@ -291,6 +292,7 @@ watch(
           @update:fps="config.video_fps = $event"
           @refresh="refreshInputStatus"
         />
+        <CaptureActivityControl :active="active" />
         <div v-if="edidSupported" class="flex items-start gap-6 border-t border-border/60 pt-4">
           <Label for="video-edid" class="w-[180px] shrink-0 pt-2">{{ t('settingsUi.edid') }}</Label>
           <div class="min-w-0 flex-1 space-y-2">

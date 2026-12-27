@@ -36,8 +36,8 @@ async function update(enabled: boolean) {
 </script>
 
 <template>
-  <div class="settings-quick-control" data-quick-control="capture">
-    <Label for="keep-capture-alive">{{ t('settings.captureActivity') }}</Label>
+  <div class="flex items-center gap-6 border-t border-border/60 pt-4" data-quick-control="capture">
+    <Label for="keep-capture-alive" class="w-[180px] shrink-0">{{ t('settings.captureActivity') }}</Label>
     <div class="flex items-center gap-2">
       <Loader2 v-if="saving" class="size-3.5 animate-spin" />
       <Switch id="keep-capture-alive" :model-value="enabled"
