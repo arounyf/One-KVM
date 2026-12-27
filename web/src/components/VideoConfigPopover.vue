@@ -100,14 +100,33 @@ const loadingCodecs = ref(false)
 const backends = ref<EncoderBackendInfo[]>([])
 const constraints = ref<StreamConstraintsResponse | null>(null)
 const currentEncoderBackend = computed(() => configStore.stream?.encoder || 'auto')
-const codecLockSources = computed(() => constraints.value?.sources?.join(', ') || '')
-const codecLockMessage = computed(() => codecLockSources.value
-  ? t('actionbar.multiSourceCodecLocked', { sources: codecLockSources.value })
-  : '')
-const videoParamWarningMessage = computed(() => codecLockSources.value
-  ? t('actionbar.multiSourceVideoParamsWarning', { sources: codecLockSources.value })
-  : '')
-const isCodecLocked = computed(() => !!codecLockSources.value)
+const isServiceActive = (status: string | undefined) => status === 'starting' || status === 'running'
+const isRtspEnabled = computed(() => isServiceActive(configStore.rtspStatus?.service_status))
+const isRustdeskEnabled = computed(() => isServiceActive(configStore.rustdeskStatus?.service_status))
+const isRtspCodecLocked = computed(() => isRtspEnabled.value)
+const isRustdeskWebrtcLocked = computed(() => !isRtspEnabled.value && isRustdeskEnabled.value)
+const codecLockSources = computed(() => {
+  if (isRtspCodecLocked.value) {
+    return isRustdeskEnabled.value ? 'RTSP/RustDesk' : 'RTSP'
+  }
+  if (isRustdeskWebrtcLocked.value) return 'RustDesk'
+  return ''
+})
+const codecLockMessage = computed(() => {
+  if (!codecLockSources.value) return ''
+  return t('actionbar.multiSourceCodecLocked', { sources: codecLockSources.value })
+})
+const videoParamWarningSources = computed(() => {
+  if (isRtspEnabled.value && isRustdeskEnabled.value) return 'RTSP/RustDesk'
+  if (isRtspEnabled.value) return 'RTSP'
+  if (isRustdeskEnabled.value) return 'RustDesk'
+  return ''
+})
+const videoParamWarningMessage = computed(() => {
+  if (!videoParamWarningSources.value) return ''
+  return t('actionbar.multiSourceVideoParamsWarning', { sources: videoParamWarningSources.value })
+})
+const isCodecLocked = computed(() => !!codecLockMessage.value)
 
 
 // Browser supported codecs (WebRTC receive capabilities)
@@ -329,6 +348,16 @@ async function loadConstraints() {
 function handleVideoModeChange(mode: unknown) {
   if (typeof mode !== 'string') return
 
+  if (isRtspCodecLocked.value) {
+    toast.warning(codecLockMessage.value)
+    return
+  }
+
+  if (isRustdeskWebrtcLocked.value && mode === 'mjpeg') {
+    toast.warning(codecLockMessage.value)
+    return
+  }
+
   if (constraints.value?.allowed_codecs?.length && !constraints.value.allowed_codecs.includes(mode)) {
     toast.error(constraints.value.reason || t('actionbar.selectMode'))
     return
@@ -403,6 +432,8 @@ watch(() => props.open, (isOpen) => {
   Promise.all([
     configStore.refreshVideo(),
     configStore.refreshStream(),
+    configStore.refreshRtspStatus(),
+    configStore.refreshRustdeskStatus(),
   ]).then(() => {
     if (!isDirty.value) selectedDevice.value = currentDevice.value
   }).catch(() => {})

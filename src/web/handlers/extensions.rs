@@ -8,9 +8,14 @@ use typeshare::typeshare;
 
 use crate::error::{AppError, Result};
 use crate::extensions::{
-    ExtensionId, ExtensionInfo, ExtensionLogs, ExtensionsStatus, TtydConfig, TtydInfo,
+    validate_extension_config, ExtensionId, ExtensionInfo, ExtensionLogs, ExtensionsStatus,
+    TtydConfig, TtydInfo,
 };
 use crate::state::AppState;
+
+fn bad_request(validation: std::result::Result<(), String>) -> Result<()> {
+    validation.map_err(AppError::BadRequest)
+}
 
 pub async fn list_extensions(State(state): State<Arc<AppState>>) -> Json<ExtensionsStatus> {
     let config = state.config.get();
@@ -51,6 +56,8 @@ pub async fn start_extension(
 
     let config = state.config.get();
     let mgr = &state.extensions;
+
+    bad_request(validate_extension_config(ext_id, &config.extensions))?;
 
     mgr.start(ext_id, &config.extensions)
         .await

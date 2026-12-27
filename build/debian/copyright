@@ -7,22 +7,22 @@ Files: *
 Copyright: 2025 One-KVM contributors
 License: AGPL-3.0-only
 
-Files: plugins/rustdesk/protos/*
+Files: protos/*
 Copyright: the RustDesk contributors
            2025 One-KVM contributors
 License: AGPL-3.0-only
 Comment:
  Protocol definition files derived from RustDesk
  (https://github.com/rustdesk/rustdesk). Modified for One-KVM.
- See plugins/rustdesk/protos/NOTICE for the full attribution.
+ See protos/NOTICE for the full attribution.
 
-Files: plugins/rustdesk/src/rustdesk/*
+Files: src/rustdesk/*
 Copyright: the RustDesk contributors
            2025 One-KVM contributors
 License: AGPL-3.0-only
 Comment:
  Code derived from the RustDesk project, modified for One-KVM.
- See plugins/rustdesk/src/rustdesk/NOTICE for the full attribution.
+ See src/rustdesk/NOTICE for the full attribution.
 
 Files: libs/hwcodec/*
 Copyright: the RustDesk contributors

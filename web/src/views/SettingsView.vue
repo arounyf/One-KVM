@@ -49,10 +49,7 @@ import type {
   OtgNetworkStatus,
 } from '@/types/generated'
 import { useClipboard } from '@/composables/useClipboard'
-import PluginManagement from '@/components/PluginManagement.vue'
-import PluginCard from '@/components/PluginCard.vue'
-import { usePluginPolling } from '@/composables/usePluginPolling'
-import { pluginMenuId, pluginMenuLabel, pluginSettingsSection } from '@/lib/pluginNavigation'
+import { useRemoteAccessSettings } from '@/composables/settings/useRemoteAccessSettings'
 import { formatHostForUrl } from '@/lib/url'
 import { useFeatureVisibility } from '@/composables/useFeatureVisibility'
 import { useTheme } from '@/composables/useTheme'
@@ -98,13 +95,13 @@ import {
 } from '@/components/ui/dialog'
 import {
   ArrowLeft,
-  FolderOpen,
-  Puzzle,
   Monitor,
   Keyboard,
   Info,
   Sun,
   Moon,
+  Eye,
+  EyeOff,
   Save,
   Check,
   Power,
@@ -169,34 +166,10 @@ const SETTINGS_SECTION_IDS = [
   'ext-ttyd',
   'third-party-access',
   'mcp',
-  'ext-remote-access',
-  'plugin-management',
   'about',
 ] as const
-type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number] | `plugin-menu-${string}`
+type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number]
 const SETTINGS_SECTION_ID_SET = new Set<string>(SETTINGS_SECTION_IDS)
-
-const pluginStore = usePluginPolling()
-const pluginSections = computed(() => {
-  const sections = new Map<string, { menuId: string; plugins: typeof pluginStore.installed }>()
-  for (const plugin of pluginStore.installed) {
-    const menuId = pluginMenuId(plugin)
-    const section = pluginSettingsSection(menuId)
-    if (!section) continue
-    const existing = sections.get(section)
-    if (existing) existing.plugins.push(plugin)
-    else sections.set(section, { menuId, plugins: [plugin] })
-  }
-  return sections
-})
-const activePlugins = computed(() => pluginSections.value.get(activeSection.value)?.plugins ?? [])
-const customPluginItems = computed(() => Array.from(pluginSections.value)
-  .filter(([section]) => section.startsWith('plugin-menu-'))
-  .map(([id, { menuId }]) => ({
-    id,
-    label: pluginMenuLabel(pluginStore.installed, menuId, locale.value, t),
-    icon: FolderOpen,
-  })))
 
 function hasFeature(name: string) { return systemStore.platform?.compiled_features?.includes(name) === true }
 
@@ -233,17 +206,11 @@ const navGroups = computed(() => [
         label: t('extensions.thirdPartyAccess.title'),
         icon: ScreenShare,
       },
-      { id: 'ext-remote-access', label: t('extensions.remoteAccess.title'), icon: ExternalLink },
-      ...customPluginItems.value,
-      { id: 'plugin-management', label: t('plugins.title'), icon: Puzzle },
     ],
   },
 ].map(group => ({ ...group, items: group.items.filter(item => {
-  if (pluginSections.value.has(item.id)) return true
   if (item.id === 'mcp') return hasFeature('mcp')
   if (item.id === 'ext-ttyd') return hasFeature('terminal')
-  if (item.id === 'third-party-access') return hasFeature('redfish')
-  if (item.id === 'ext-remote-access') return false
   return true
 }) })).filter(group => group.items.length > 0))
 
@@ -270,15 +237,13 @@ function sectionSubtitleKey(id: string): string {
       return 'extTtydSubtitle'
     case 'third-party-access':
       return 'thirdPartyAccessSubtitle'
-    case 'ext-remote-access':
-      return 'extRemoteAccessSubtitle'
     default:
       return `${id}Subtitle`
   }
 }
 
 function isSettingsSectionId(value: string): value is SettingsSectionId {
-  return SETTINGS_SECTION_ID_SET.has(value) || /^plugin-menu-[a-z][a-z0-9_-]{0,63}$/.test(value)
+  return SETTINGS_SECTION_ID_SET.has(value)
 }
 
 function selectSection(id: string) {
@@ -294,14 +259,14 @@ function normalizeSettingsSection(value: unknown): SettingsSectionId | null {
   if (value === 'access-control') return 'account'
   if (value === 'redfish') return 'third-party-access'
   if (value === 'msd') return 'hid'
+  if (value === 'ext-rustdesk' || value === 'ext-vnc' || value === 'ext-rtsp')
+    return 'third-party-access'
   return isSettingsSectionId(value) ? value : null
 }
 
 function ensureVisibleSection() {
-  if (pluginStore.loaded
-      && (activeSection.value === 'ext-remote-access' || activeSection.value.startsWith('plugin-menu-'))
-      && !pluginSections.value.has(activeSection.value)) {
-    selectSection('plugin-management')
+  if (!SETTINGS_SECTION_ID_SET.has(activeSection.value)) {
+    activeSection.value = 'appearance'
   }
 }
 
@@ -333,15 +298,18 @@ async function loadSectionData(section: SettingsSectionId) {
       await Promise.all([
         loadWebServerConfig(),
         hasFeature('redfish') ? loadRedfishConfig() : Promise.resolve(),
+        systemStore.platform?.rustdesk.available ? loadRustdeskConfig() : Promise.resolve(),
+        systemStore.platform?.rustdesk.available ? loadRustdeskPassword() : Promise.resolve(),
+        hasFeature('rtsp') ? loadRtspConfig() : Promise.resolve(),
+        hasFeature('vnc') ? loadVncConfig() : Promise.resolve(),
       ])
       return
-    case 'ext-remote-access':
-    case 'plugin-management':
     case 'about':
       return
   }
 }
 
+const showPasswords = ref(false)
 const extensions = ref<ExtensionsStatus | null>(null)
 const extensionsLoading = ref(false)
 const extensionLogs = ref<Record<string, string[]>>({
@@ -358,6 +326,41 @@ const extConfig = ref({
 })
 
 const { copy: clipboardCopy } = useClipboard()
+const {
+  rustdeskConfig,
+  rustdeskStatus,
+  rustdeskPassword,
+  rustdeskLoading,
+  rustdeskCopied,
+  rustdeskLocalConfig,
+  rustdeskValidationMessage,
+  rtspStatus,
+  rtspLoading,
+  rtspLocalConfig,
+  vncStatus,
+  vncLoading,
+  vncLocalConfig,
+  rtspStreamUrl,
+  vncStreamUrl,
+  serviceSaving,
+  loadRustdeskConfig,
+  loadRustdeskPassword,
+  saveRustdeskConfig,
+  regenerateRustdeskId,
+  regenerateRustdeskPassword,
+  startRustdesk,
+  stopRustdesk,
+  copyToClipboard,
+  loadRtspConfig,
+  saveRtspConfig,
+  startRtsp,
+  stopRtsp,
+  loadVncConfig,
+  saveVncConfig,
+  startVnc,
+  stopVnc,
+} = useRemoteAccessSettings({ loading, showValidationError })
+
 const webServerConfig = ref<WebConfig>({
   http_port: 80,
   https_port: 443,
@@ -962,12 +965,9 @@ async function loadExtensions(only?: ExtensionConfigId) {
   extensionsLoading.value = true
   try {
     extensions.value = await extensionsApi.getAll()
-    if (extensions.value) {
+    if (extensions.value && (!only || only === 'ttyd')) {
       const ttyd = extensions.value.ttyd.config
-      if (!only || only === 'ttyd')
-        extConfig.value.ttyd = {
-          enabled: ttyd.enabled,
-        }
+      extConfig.value.ttyd = { enabled: ttyd.enabled }
     }
   } catch {
   } finally {
@@ -982,10 +982,9 @@ const extensionBusy = ref<Record<ExtensionConfigId, boolean>>({
 })
 async function startExtension(id: ExtensionConfigId) {
   if (extensionBusy.value[id]) return
-
   extensionBusy.value[id] = true
   try {
-    await persistExtensionConfig()
+    await persistExtensionConfig(id)
     await extensionsApi.start(id)
     await loadExtensions(id)
   } catch {
@@ -1013,8 +1012,10 @@ async function refreshExtensionLogs(id: ExtensionConfigId) {
   } catch {}
 }
 
-async function persistExtensionConfig() {
-  await extensionsApi.updateTtyd(extConfig.value.ttyd)
+async function persistExtensionConfig(id: ExtensionConfigId) {
+  if (id === 'ttyd') {
+    await extensionsApi.updateTtyd(extConfig.value.ttyd)
+  }
 }
 
 async function saveExtensionConfig(id: ExtensionConfigId) {
@@ -1022,7 +1023,7 @@ async function saveExtensionConfig(id: ExtensionConfigId) {
   loading.value = true
   extensionBusy.value[id] = true
   try {
-    await persistExtensionConfig()
+    await persistExtensionConfig(id)
     await loadExtensions(id)
     toast.success(t('settingsUi.saveDone'))
   } catch {
@@ -1196,6 +1197,14 @@ watch(
     clearAtxSerialDeviceConflicts()
   },
 )
+
+function showValidationError(message: string): boolean {
+  toast.error(t('api.operationFailed'), {
+    description: message,
+    duration: 4000,
+  })
+  return false
+}
 
 function normalizeBindAddresses(addresses: string[]): string[] {
   return addresses.map((addr) => addr.trim()).filter(Boolean)
@@ -1456,7 +1465,9 @@ watch(
   },
 )
 
-watch([() => pluginStore.loaded, pluginSections, activeSection], ensureVisibleSection)
+watch(isWindows, () => {
+  ensureVisibleSection()
+})
 </script>
 
 <template>
@@ -1544,10 +1555,6 @@ watch([() => pluginStore.loaded, pluginSections, activeSection], ensureVisibleSe
               {{ sectionMeta.description }}
             </p>
           </header>
-
-          <div v-if="activePlugins.length" class="settings-section-services">
-            <PluginCard v-for="plugin in activePlugins" :key="plugin.manifest.id" :plugin="plugin" />
-          </div>
 
           <!-- Appearance Section -->
           <div v-show="activeSection === 'appearance'" class="space-y-4">
@@ -1642,6 +1649,12 @@ watch([() => pluginStore.loaded, pluginSections, activeSection], ensureVisibleSe
                 }}</CardTitle></CardHeader
               >
               <CardContent class="space-y-1">
+                <div class="settings-toggle flex items-center justify-between gap-4 px-3 py-3">
+                  <Label for="feature-airferry" class="min-w-0 font-normal">
+                    <span class="block text-sm">{{ t('airferry.setting') }}</span>
+                  </Label>
+                  <Switch id="feature-airferry" v-model="featureVisibility.airferry" />
+                </div>
                 <div class="settings-toggle flex items-center justify-between gap-4 px-3 py-3">
                   <Label for="feature-power" class="flex min-w-0 items-center gap-2 font-normal">
                     <Power class="size-4 shrink-0 text-muted-foreground" />
@@ -3073,8 +3086,603 @@ watch([() => pluginStore.loaded, pluginSections, activeSection], ensureVisibleSe
             </Card>
           </div>
 
-          <div v-if="activeSection === 'plugin-management'" class="settings-section-services">
-            <PluginManagement />
+          <!-- RTSP Section -->
+          <div v-show="activeSection === 'third-party-access'" class="settings-section-services">
+            <Card v-if="hasFeature('rtsp')">
+              <CardHeader class="settings-card-heading"
+                ><CardTitle :help="t('extensions.rtsp.desc')">{{
+                  t('extensions.rtsp.title')
+                }}</CardTitle>
+                <div class="settings-card-actions">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    :aria-label="t('common.refresh')"
+                    @click="loadRtspConfig"
+                    :disabled="rtspLoading"
+                  >
+                    <RefreshCw :class="['size-4', rtspLoading ? 'animate-spin' : '']" />
+                  </Button>
+                  <div class="settings-service-actions">
+                    <Button
+                      variant="outline"
+                      :aria-label="t('extensions.start') + ' ' + t('extensions.rtsp.title')"
+                      :disabled="
+                        rtspLoading ||
+                        rtspStatus?.service_status === 'running' ||
+                        rtspStatus?.service_status === 'starting'
+                      "
+                      size="sm"
+                      @click="startRtsp"
+                    >
+                      <Play class="size-4 mr-1" />
+                      {{ t('extensions.start') }}
+                    </Button>
+                    <Button
+                      :aria-label="t('extensions.stop') + ' ' + t('extensions.rtsp.title')"
+                      :disabled="
+                        rtspLoading ||
+                        !(
+                          rtspStatus?.service_status === 'running' ||
+                          rtspStatus?.service_status === 'starting'
+                        )
+                      "
+                      size="sm"
+                      variant="outline"
+                      @click="stopRtsp"
+                    >
+                      <Square class="size-4 mr-1" />
+                      {{ t('extensions.stop') }}
+                    </Button>
+                  </div>
+                  <div class="settings-save-action">
+                    <Button
+                      class="shrink-0"
+                      :disabled="loading || rtspLoading"
+                      @click="saveRtspConfig"
+                    >
+                      <Loader2 v-if="serviceSaving === 'rtsp'" class="size-4 mr-2 animate-spin" /><Save v-else class="size-4 mr-2" />{{ t('common.save') }}
+                    </Button>
+                  </div>
+                </div></CardHeader
+              >
+              <CardContent class="space-y-4">
+                <div class="settings-field-list grid gap-4">
+                  <div class="settings-toggle flex items-center justify-between">
+                    <Label>{{ t('extensions.autoStart') }}</Label>
+                    <Switch v-model="rtspLocalConfig.enabled" />
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.rtsp.bind') }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <Input
+                        v-model="rtspLocalConfig.bind"
+                        placeholder="0.0.0.0 / ::"
+                        :disabled="rtspStatus?.service_status === 'running'"
+                      />
+                    </div>
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.rtsp.port') }}</Label>
+                    <Input
+                      v-model.number="rtspLocalConfig.port"
+                      class="sm:col-span-3"
+                      type="number"
+                      min="1"
+                      max="65535"
+                      :disabled="rtspStatus?.service_status === 'running'"
+                    />
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.rtsp.path') }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <Input
+                        v-model="rtspLocalConfig.path"
+                        :placeholder="t('extensions.rtsp.pathPlaceholder')"
+                        :disabled="rtspStatus?.service_status === 'running'"
+                      />
+                    </div>
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.rtsp.codec') }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <Select
+                        v-model="rtspLocalConfig.codec"
+                        :disabled="rtspStatus?.service_status === 'running'"
+                      >
+                        <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent
+                          ><SelectItem value="h264">H.264</SelectItem
+                          ><SelectItem value="h265">H.265</SelectItem></SelectContent
+                        >
+                      </Select>
+                    </div>
+                  </div>
+                  <div class="settings-toggle flex items-center justify-between">
+                    <Label>{{ t('extensions.rtsp.allowOneClient') }}</Label>
+                    <Switch
+                      v-model="rtspLocalConfig.allow_one_client"
+                      :disabled="rtspStatus?.service_status === 'running'"
+                    />
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.rtsp.username') }}</Label>
+                    <Input
+                      v-model="rtspLocalConfig.username"
+                      class="sm:col-span-3"
+                      :placeholder="t('extensions.rtsp.usernamePlaceholder')"
+                      :disabled="rtspStatus?.service_status === 'running'"
+                    />
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.rtsp.password') }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <div class="relative">
+                        <Input
+                          v-model="rtspLocalConfig.password"
+                          :type="showPasswords ? 'text' : 'password'"
+                          :placeholder="t('extensions.rtsp.passwordPlaceholder')"
+                          :disabled="rtspStatus?.service_status === 'running'"
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          class="absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground"
+                          :aria-label="
+                            showPasswords
+                              ? t('extensions.rustdesk.hidePassword')
+                              : t('extensions.rustdesk.showPassword')
+                          "
+                          @click="showPasswords = !showPasswords"
+                        >
+                          <Eye v-if="!showPasswords" class="size-4" />
+                          <EyeOff v-else class="size-4" />
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+              <CardFooter class="flex items-center justify-between gap-3 border-t pt-4">
+                <div class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                  <span class="shrink-0 font-medium">{{ t('extensions.rtsp.urlPreview') }}</span>
+                  <code class="truncate font-mono">{{ rtspStreamUrl }}</code>
+                </div>
+              </CardFooter>
+            </Card>
+          </div>
+
+          <!-- VNC Section -->
+          <div v-show="activeSection === 'third-party-access'" class="settings-section-services">
+            <Card v-if="hasFeature('vnc')">
+              <CardHeader class="settings-card-heading"
+                ><CardTitle :help="t('extensions.vnc.desc')">{{
+                  t('extensions.vnc.title')
+                }}</CardTitle>
+                <div class="settings-card-actions">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    :aria-label="t('common.refresh')"
+                    @click="loadVncConfig"
+                    :disabled="vncLoading"
+                  >
+                    <RefreshCw :class="['size-4', vncLoading ? 'animate-spin' : '']" />
+                  </Button>
+                  <div class="settings-service-actions">
+                    <Button
+                      variant="outline"
+                      :aria-label="t('extensions.start') + ' ' + t('extensions.vnc.title')"
+                      :disabled="
+                        vncLoading ||
+                        vncStatus?.service_status === 'running' ||
+                        vncStatus?.service_status === 'starting'
+                      "
+                      size="sm"
+                      @click="startVnc"
+                    >
+                      <Play class="size-4 mr-1" />
+                      {{ t('extensions.start') }}
+                    </Button>
+                    <Button
+                      :aria-label="t('extensions.stop') + ' ' + t('extensions.vnc.title')"
+                      :disabled="
+                        vncLoading ||
+                        !(
+                          vncStatus?.service_status === 'running' ||
+                          vncStatus?.service_status === 'starting'
+                        )
+                      "
+                      size="sm"
+                      variant="outline"
+                      @click="stopVnc"
+                    >
+                      <Square class="size-4 mr-1" />
+                      {{ t('extensions.stop') }}
+                    </Button>
+                  </div>
+                  <div class="settings-save-action">
+                    <Button
+                      class="shrink-0"
+                      :disabled="loading || vncLoading"
+                      @click="saveVncConfig"
+                    >
+                      <Loader2 v-if="serviceSaving === 'vnc'" class="size-4 mr-2 animate-spin" /><Save v-else class="size-4 mr-2" />{{ t('common.save') }}
+                    </Button>
+                  </div>
+                </div></CardHeader
+              >
+              <CardContent class="space-y-4">
+                <div class="settings-field-list grid gap-4">
+                  <div class="settings-toggle flex items-center justify-between">
+                    <Label>{{ t('extensions.autoStart') }}</Label>
+                    <Switch v-model="vncLocalConfig.enabled" />
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.vnc.bind') }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <Input
+                        v-model="vncLocalConfig.bind"
+                        placeholder="0.0.0.0 / ::"
+                        :disabled="vncStatus?.service_status === 'running'"
+                      />
+                    </div>
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.vnc.port') }}</Label>
+                    <Input
+                      v-model.number="vncLocalConfig.port"
+                      class="sm:col-span-3"
+                      type="number"
+                      min="1"
+                      max="65535"
+                      :disabled="vncStatus?.service_status === 'running'"
+                    />
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.vnc.encoding') }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <Select
+                        v-model="vncLocalConfig.encoding"
+                        :disabled="vncStatus?.service_status === 'running'"
+                      >
+                        <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent
+                          ><SelectItem value="tight_jpeg">{{
+                            t('extensions.vnc.encodingTightJpeg')
+                          }}</SelectItem
+                          ><SelectItem value="h264">{{
+                            t('extensions.vnc.encodingH264')
+                          }}</SelectItem></SelectContent
+                        >
+                      </Select>
+                    </div>
+                  </div>
+                  <div class="settings-toggle flex items-center justify-between">
+                    <Label>{{ t('extensions.vnc.allowOneClient') }}</Label>
+                    <Switch
+                      v-model="vncLocalConfig.allow_one_client"
+                      :disabled="vncStatus?.service_status === 'running'"
+                    />
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.vnc.password') }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <div class="relative">
+                        <Input
+                          v-model="vncLocalConfig.password"
+                          :type="showPasswords ? 'text' : 'password'"
+                          maxlength="8"
+                          autocomplete="off"
+                          :placeholder="
+                            vncStatus?.config.has_password
+                              ? t('extensions.vnc.passwordPlaceholder')
+                              : t('extensions.vnc.passwordRequiredPlaceholder')
+                          "
+                          :disabled="vncStatus?.service_status === 'running'"
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          class="absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground"
+                          :aria-label="
+                            showPasswords
+                              ? t('extensions.rustdesk.hidePassword')
+                              : t('extensions.rustdesk.showPassword')
+                          "
+                          @click="showPasswords = !showPasswords"
+                        >
+                          <Eye v-if="!showPasswords" class="size-4" />
+                          <EyeOff v-else class="size-4" />
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+              <CardFooter class="flex items-center justify-between gap-3 border-t pt-4">
+                <div class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                  <span class="shrink-0 font-medium">{{ t('extensions.vnc.urlPreview') }}</span>
+                  <code class="truncate font-mono">{{ vncStreamUrl }}</code>
+                </div>
+              </CardFooter>
+            </Card>
+          </div>
+
+          <!-- RustDesk Section -->
+          <div v-show="activeSection === 'third-party-access'" class="settings-section-services">
+            <Card v-if="systemStore.platform?.rustdesk.available">
+              <CardHeader class="settings-card-heading"
+                ><CardTitle :help="t('extensions.rustdesk.desc')">{{
+                  t('extensions.rustdesk.title')
+                }}</CardTitle>
+                <div class="settings-card-actions">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    :aria-label="t('common.refresh')"
+                    @click="loadRustdeskConfig"
+                    :disabled="rustdeskLoading"
+                  >
+                    <RefreshCw :class="['size-4', rustdeskLoading ? 'animate-spin' : '']" />
+                  </Button>
+                  <div class="settings-service-actions">
+                    <Button
+                      variant="outline"
+                      :aria-label="t('extensions.start') + ' ' + t('extensions.rustdesk.title')"
+                      :disabled="
+                        rustdeskLoading ||
+                        rustdeskStatus?.service_status === 'running' ||
+                        rustdeskStatus?.service_status === 'starting'
+                      "
+                      size="sm"
+                      @click="startRustdesk"
+                    >
+                      <Play class="size-4 mr-1" />
+                      {{ t('extensions.start') }}
+                    </Button>
+                    <Button
+                      :aria-label="t('extensions.stop') + ' ' + t('extensions.rustdesk.title')"
+                      :disabled="
+                        rustdeskLoading ||
+                        !(
+                          rustdeskStatus?.service_status === 'running' ||
+                          rustdeskStatus?.service_status === 'starting'
+                        )
+                      "
+                      size="sm"
+                      variant="outline"
+                      @click="stopRustdesk"
+                    >
+                      <Square class="size-4 mr-1" />
+                      {{ t('extensions.stop') }}
+                    </Button>
+                  </div>
+                  <div class="settings-save-action">
+                    <Button :disabled="loading || rustdeskLoading" @click="saveRustdeskConfig">
+                      <Loader2 v-if="serviceSaving === 'rustdesk'" class="size-4 mr-2 animate-spin" /><Save v-else class="size-4 mr-2" />{{ t('common.save') }}
+                    </Button>
+                  </div>
+                </div></CardHeader
+              >
+              <CardContent class="space-y-4">
+                <!-- Status and controls -->
+
+                <!-- Config -->
+                <div class="settings-field-list grid gap-4">
+                  <div class="settings-toggle flex items-center justify-between">
+                    <Label>{{ t('extensions.autoStart') }}</Label>
+                    <Switch v-model="rustdeskLocalConfig.enabled" />
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.rustdesk.mode') }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <Select
+                        v-model="rustdeskLocalConfig.mode"
+                        :disabled="rustdeskStatus?.service_status === 'running'"
+                      >
+                        <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="id">{{ t('extensions.rustdesk.modeId') }}</SelectItem>
+                          <SelectItem value="direct_ip">{{
+                            t('extensions.rustdesk.modeDirectIp')
+                          }}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p class="text-xs text-muted-foreground">
+                        {{
+                          rustdeskLocalConfig.mode === 'id'
+                            ? t('extensions.rustdesk.modeIdDesc')
+                            : t('extensions.rustdesk.modeDirectIpDesc')
+                        }}
+                      </p>
+                    </div>
+                  </div>
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{ t('extensions.rustdesk.codec') }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <Select
+                        v-model="rustdeskLocalConfig.codec"
+                        :disabled="rustdeskStatus?.service_status === 'running'"
+                      >
+                        <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent
+                          ><SelectItem value="h264">H.264</SelectItem
+                          ><SelectItem value="h265">H.265</SelectItem></SelectContent
+                        >
+                      </Select>
+                    </div>
+                  </div>
+                  <div
+                    v-if="rustdeskLocalConfig.mode === 'id'"
+                    class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center"
+                  >
+                    <Label class="sm:text-right">{{
+                      t('extensions.rustdesk.rendezvousServer')
+                    }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <Input
+                        v-model="rustdeskLocalConfig.rendezvous_server"
+                        :placeholder="t('extensions.rustdesk.rendezvousServerPlaceholder')"
+                        :disabled="rustdeskStatus?.service_status === 'running'"
+                      />
+                      <p
+                        v-if="rustdeskLocalConfig.enabled && rustdeskValidationMessage"
+                        class="text-xs text-destructive"
+                      >
+                        {{ rustdeskValidationMessage }}
+                      </p>
+                    </div>
+                  </div>
+                  <div
+                    v-if="rustdeskLocalConfig.mode === 'id'"
+                    class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center"
+                  >
+                    <Label class="sm:text-right">{{ t('extensions.rustdesk.relayServer') }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <Input
+                        v-model="rustdeskLocalConfig.relay_server"
+                        :placeholder="t('extensions.rustdesk.relayServerPlaceholder')"
+                        :disabled="
+                          !rustdeskLocalConfig.rendezvous_server ||
+                          rustdeskStatus?.service_status === 'running'
+                        "
+                      />
+                    </div>
+                  </div>
+                  <div
+                    v-if="rustdeskLocalConfig.mode === 'id'"
+                    class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center"
+                  >
+                    <Label class="sm:text-right">{{ t('extensions.rustdesk.relayKey') }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <div class="relative">
+                        <Input
+                          v-model="rustdeskLocalConfig.relay_key"
+                          :type="showPasswords ? 'text' : 'password'"
+                          :disabled="
+                            !rustdeskLocalConfig.rendezvous_server ||
+                            rustdeskStatus?.service_status === 'running'
+                          "
+                          maxlength="44"
+                          autocomplete="off"
+                          spellcheck="false"
+                          class="font-mono"
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          class="absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground"
+                          :aria-label="
+                            showPasswords
+                              ? t('extensions.rustdesk.hidePassword')
+                              : t('extensions.rustdesk.showPassword')
+                          "
+                          @click="showPasswords = !showPasswords"
+                        >
+                          <Eye v-if="!showPasswords" class="size-4" />
+                          <EyeOff v-else class="size-4" />
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                  <div
+                    v-if="rustdeskLocalConfig.mode === 'direct_ip'"
+                    class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center"
+                  >
+                    <Label class="sm:text-right">{{
+                      t('extensions.rustdesk.directAccessPort')
+                    }}</Label>
+                    <div class="sm:col-span-3 space-y-1">
+                      <Input
+                        v-model.number="rustdeskLocalConfig.direct_access_port"
+                        type="number"
+                        min="1"
+                        max="65535"
+                        :disabled="rustdeskStatus?.service_status === 'running'"
+                      />
+                      <p v-if="rustdeskValidationMessage" class="text-xs text-destructive">
+                        {{ rustdeskValidationMessage }}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+                <Separator />
+
+                <!-- Device Info -->
+                <div class="settings-field-list space-y-3">
+                  <!-- Device ID -->
+                  <div
+                    v-if="rustdeskLocalConfig.mode === 'id'"
+                    class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center"
+                  >
+                    <Label class="sm:text-right">{{ t('extensions.rustdesk.deviceId') }}</Label>
+                    <div class="sm:col-span-3 flex items-center gap-2">
+                      <code class="font-mono text-lg bg-muted px-3 py-1 rounded">{{
+                        rustdeskConfig?.device_id || '-'
+                      }}</code>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        class="size-8"
+                        :aria-label="t('extensions.rustdesk.copyId')"
+                        @click="copyToClipboard(rustdeskConfig?.device_id || '', 'id')"
+                        :disabled="!rustdeskConfig?.device_id"
+                      >
+                        <Check v-if="rustdeskCopied === 'id'" class="size-4 text-success" />
+                        <Copy v-else class="size-4" />
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        @click="regenerateRustdeskId"
+                        :disabled="rustdeskLoading"
+                      >
+                        <RefreshCw class="size-4 mr-1" />
+                        {{ t('extensions.rustdesk.regenerateId') }}
+                      </Button>
+                    </div>
+                  </div>
+
+                  <!-- Device Password (shown directly) -->
+                  <div class="settings-field grid gap-2 sm:grid-cols-4 sm:items-center">
+                    <Label class="sm:text-right">{{
+                      t('extensions.rustdesk.devicePassword')
+                    }}</Label>
+                    <div class="sm:col-span-3 flex items-center gap-2">
+                      <code class="font-mono text-lg bg-muted px-3 py-1 rounded">{{
+                        rustdeskPassword?.device_password || '-'
+                      }}</code>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        class="size-8"
+                        :aria-label="t('extensions.rustdesk.copyPassword')"
+                        @click="
+                          copyToClipboard(rustdeskPassword?.device_password || '', 'password')
+                        "
+                        :disabled="!rustdeskPassword?.device_password"
+                      >
+                        <Check v-if="rustdeskCopied === 'password'" class="size-4 text-success" />
+                        <Copy v-else class="size-4" />
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        @click="regenerateRustdeskPassword"
+                        :disabled="rustdeskLoading"
+                      >
+                        <RefreshCw class="size-4 mr-1" />
+                        {{ t('extensions.rustdesk.regeneratePassword') }}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
           </div>
 
           <!-- Redfish Section -->

@@ -1,5 +1,5 @@
-use std::path::Path;
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -72,9 +72,7 @@ impl ExtensionManager {
     }
 
     pub fn check_available(&self, id: ExtensionId) -> bool {
-        if !id.compiled() {
-            return false;
-        }
+        if !id.compiled() { return false; }
         *self.availability.get(&id).unwrap_or(&false)
     }
 
@@ -124,9 +122,7 @@ impl ExtensionManager {
     }
 
     pub async fn start(&self, id: ExtensionId, config: &ExtensionsConfig) -> Result<(), String> {
-        if !id.compiled() {
-            return Err(format!("{id} is not compiled in"));
-        }
+        if !id.compiled() { return Err(format!("{id} is not compiled in")); }
         if !self.check_available(id) {
             return Err(format!(
                 "{} not found at {}",
@@ -176,7 +172,10 @@ impl ExtensionManager {
         .await;
 
         let mut processes = self.processes.write().await;
-        processes.insert(id, ExtensionProcess { child, logs });
+        processes.insert(
+            id,
+            ExtensionProcess { child, logs },
+        );
         drop(processes);
         self.mark_ttyd_status_dirty(id).await;
 
@@ -264,6 +263,7 @@ impl ExtensionManager {
                 args
             }
         };
+
         Ok(ExtensionLaunch { args })
     }
 

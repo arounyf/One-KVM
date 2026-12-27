@@ -9,10 +9,8 @@ pub fn default_binary_path(id: ExtensionId) -> &'static str {
 }
 
 pub fn binary_path(id: ExtensionId) -> PathBuf {
-    if id == ExtensionId::Ttyd {
-        if let Some(path) = env_path("ONE_KVM_TTYD_PATH") {
-            return path;
-        }
+    if let Some(path) = env_path("ONE_KVM_TTYD_PATH") {
+        return path;
     }
 
     find_in_app_dir(default_binary_path(id))

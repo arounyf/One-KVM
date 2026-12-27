@@ -2927,6 +2927,7 @@ dependencies = [
  "bytes",
  "clap",
  "cpal",
+ "des",
  "futures",
  "gpio-cdev",
  "hwcodec",
@@ -2934,20 +2935,25 @@ dependencies = [
  "libyuv",
  "mime_guess",
  "nix 0.31.3",
+ "one-kvm-airferry-core",
  "one-kvm-bluetooth-hid",
- "one-kvm-plugin-sdk",
  "openssl",
  "parking_lot",
+ "protobuf",
+ "protobuf-codegen",
  "rand 0.10.3",
  "rcgen 0.14.10",
  "reqwest",
  "rmcp",
  "rtp",
+ "rtsp-types",
  "rust-embed",
+ "sdp-types",
  "serde",
  "serde_json",
  "serialport",
  "sha2 0.11.0",
+ "sodiumoxide",
  "sqlx",
  "tempfile",
  "thiserror 2.0.20",
@@ -2998,141 +3004,6 @@ dependencies = [
  "dbus-crossroads",
  "dbus-tokio",
  "libc",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "one-kvm-plugin-airferry"
-version = "0.2.9"
-dependencies = [
- "anyhow",
- "one-kvm-airferry-core",
- "one-kvm-plugin-sdk",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "one-kvm-plugin-easyfrp"
-version = "0.2.9"
-dependencies = [
- "anyhow",
- "one-kvm-plugin-sdk",
- "serde",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "one-kvm-plugin-easytier"
-version = "0.2.9"
-dependencies = [
- "anyhow",
- "one-kvm-plugin-sdk",
- "serde",
- "tokio",
- "toml_edit",
-]
-
-[[package]]
-name = "one-kvm-plugin-frpc"
-version = "0.2.9"
-dependencies = [
- "anyhow",
- "one-kvm-plugin-sdk",
- "serde",
- "tokio",
- "toml_edit",
-]
-
-[[package]]
-name = "one-kvm-plugin-gostc"
-version = "0.2.9"
-dependencies = [
- "anyhow",
- "one-kvm-plugin-sdk",
- "serde",
- "tokio",
-]
-
-[[package]]
-name = "one-kvm-plugin-rtsp"
-version = "0.2.9"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "bytes",
- "one-kvm-plugin-sdk",
- "rand 0.10.3",
- "rtp",
- "rtsp-types",
- "sdp-types",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "webrtc-util",
-]
-
-[[package]]
-name = "one-kvm-plugin-rustdesk"
-version = "0.2.9"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "bytes",
- "one-kvm-plugin-sdk",
- "openssl",
- "parking_lot",
- "protobuf",
- "protobuf-codegen",
- "rand 0.10.3",
- "serde",
- "serde_json",
- "sodiumoxide",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "one-kvm-plugin-sdk"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "bytes",
- "futures",
- "libc",
- "reqwest",
- "rtp",
- "serde",
- "serde_json",
- "socket2 0.6.5",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tracing-subscriber",
- "typeshare",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "one-kvm-plugin-vnc"
-version = "0.2.9"
-dependencies = [
- "anyhow",
- "bytes",
- "des",
- "one-kvm-plugin-sdk",
- "rand 0.10.3",
  "serde",
  "serde_json",
  "tokio",
@@ -4962,7 +4833,6 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
- "toml_writer",
  "winnow",
 ]
 
@@ -4974,12 +4844,6 @@ checksum = "1d38ac1cf9b95face32296c0a3ede1fdc270627c9d9c02a7274dd6d960dc4d56"
 dependencies = [
  "winnow",
 ]
-
-[[package]]
-name = "toml_writer"
-version = "1.1.2+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
 
 [[package]]
 name = "totp-rs"
