@@ -163,6 +163,18 @@ watch(() => props.active, async (active) => {
         </div>
       </div>
       <div class="settings-field space-y-2">
+        <Label for="mjpeg-decoder">{{ t('settings.mjpegDecoder') }}</Label>
+        <Select v-model="config.decoder">
+          <SelectTrigger id="mjpeg-decoder" class="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem :value="VideoDecoderMode.Software">{{ t('settings.software') }}</SelectItem>
+            <SelectItem :value="VideoDecoderMode.Hardware">{{ t('settings.hardware') }}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <div class="settings-field space-y-2">
         <Label>{{ t('settings.bitrateProfiles') }}</Label>
         <div class="grid gap-3 sm:grid-cols-3">
           <div class="space-y-1">
@@ -196,21 +208,6 @@ watch(() => props.active, async (active) => {
             />
           </div>
         </div>
-      </div>
-      <div class="settings-field space-y-2">
-        <Label for="mjpeg-decoder">{{ t('settings.mjpegDecoder') }}</Label>
-        <Select v-model="config.decoder">
-          <SelectTrigger id="mjpeg-decoder" class="w-full" aria-describedby="mjpeg-decoder-desc">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem :value="VideoDecoderMode.Software">{{ t('settings.software') }}</SelectItem>
-            <SelectItem :value="VideoDecoderMode.Hardware">{{ t('settings.hardware') }}</SelectItem>
-          </SelectContent>
-        </Select>
-        <p id="mjpeg-decoder-desc" class="text-xs text-muted-foreground">
-          {{ t('settings.mjpegDecoderDesc') }}
-        </p>
       </div>
     </CardContent>
   </Card>
