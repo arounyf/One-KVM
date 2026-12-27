@@ -617,7 +617,29 @@ impl OtgService {
             return Err(cleanup_manager_or_combine(&mut manager, error));
         }
 
-        if let Err(e) = manager.bind(&udc) {
+        if let Err(e) = manager.bind_with(&udc, |gadget_path| {
+            // Windows 在枚举后几十毫秒就查询链路速度，等 nmcli 把桥搭好（秒级）
+            // 已经来不及，会一直显示 0 bps；写 UDC 后立即把网卡拉起来。
+            if let Some(interface) = network_func
+                .as_ref()
+                .and_then(|function| function.interface_name(gadget_path).ok())
+            {
+                match std::process::Command::new("ip")
+                    .args(["link", "set", "dev", &interface, "up"])
+                    .status()
+                {
+                    Ok(status) if status.success() => {
+                        debug!("OTG network interface {interface} brought up before bridging");
+                    }
+                    Ok(status) => warn!(
+                        "Failed to bring up OTG network interface {interface}: {status}"
+                    ),
+                    Err(error) => {
+                        warn!("Failed to run ip link set {interface} up: {error}");
+                    }
+                }
+            }
+        }) {
             let error = format!("Failed to bind gadget to UDC {}: {}", udc, e);
             self.state.write().await.error = Some(error.clone());
             return Err(cleanup_manager_or_combine(&mut manager, error));
@@ -634,26 +656,6 @@ impl OtgService {
             },
             None => None,
         };
-        // 尽早把 OTG 网卡拉起来：Windows 在枚举后几十毫秒就查询链路速度，
-        // 等 nmcli 把桥搭好（秒级）已经来不及，会一直显示 0 bps。
-        if let Some(ref early_interface) = network_usb_interface {
-            let early_up = std::process::Command::new("ip")
-                .args(["link", "set", early_interface, "up"])
-                .status();
-            match early_up {
-                Ok(status) if status.success() => {
-                    debug!("OTG network interface {} brought up before bridging", early_interface);
-                }
-                Ok(status) => warn!(
-                    "Failed to bring up OTG network interface {}: {}",
-                    early_interface, status
-                ),
-                Err(error) => warn!(
-                    "Failed to run ip link set {} up: {}",
-                    early_interface, error
-                ),
-            }
-        }
 
         let network_runtime = if let Some(ref usb_interface) = network_usb_interface {
             let requested = desired.network.bridge_interface.clone();

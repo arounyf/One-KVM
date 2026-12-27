@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tracing::{debug, error, info, warn};
 
 use super::configfs::{
@@ -221,11 +221,20 @@ impl OtgGadgetManager {
     }
 
     pub fn bind(&mut self, udc: &str) -> Result<()> {
+        self.bind_with(udc, |_| {})
+    }
+
+    pub(super) fn bind_with(
+        &mut self,
+        udc: &str,
+        after_bind: impl FnOnce(&Path),
+    ) -> Result<()> {
         self.recreate_config_links()?;
 
         debug!("Binding gadget to UDC: {}", udc);
         write_file(&self.gadget_path.join("UDC"), &udc)?;
         self.bound_udc = Some(udc.to_string());
+        after_bind(&self.gadget_path);
         std::thread::sleep(std::time::Duration::from_millis(REBIND_DELAY_MS));
 
         Ok(())
