@@ -75,6 +75,10 @@ function handleDisplayModeChange(value: unknown) {
     return
   }
   if (mode === 'direct') {
+    if (directH264UnavailableReason.value) {
+      toast.warning(directH264UnavailableReason.value)
+      return
+    }
     handleVideoModeChange('h264')
     emit('update:transport', 'h264')
     return
@@ -254,6 +258,22 @@ const directBackendName = computed(() => {
   if (!codecBackend) return ''
   const found = backends.value.find(backend => backend.id === codecBackend)
   return found ? found.name : String(codecBackend).toUpperCase()
+})
+
+const directH264UnavailableReason = computed(() => {
+  if (!window.isSecureContext) return t('actionbar.directH264RequiresHttps')
+  if (!webCodecsAvailable) return t('actionbar.directH264RequiresWebCodecs')
+  const h264 = codecs.value.find(codec => codec.id === 'h264')
+  if (!h264 || !h264.available) return t('actionbar.directH264EncoderUnavailable')
+  const backend = fixedBackend.value
+  if (backend && (backend.available === false || !backend.supported_formats.includes('h264'))) {
+    return t('actionbar.directH264EncoderUnavailable')
+  }
+  const allowed = constraints.value?.allowed_codecs
+  if ((allowed?.length && !allowed.includes('h264')) || (isCodecLocked.value && props.videoMode !== 'h264')) {
+    return t('actionbar.directH264CodecRestricted')
+  }
+  return ''
 })
 
 async function handleEncoderChange(value: unknown) {
@@ -451,8 +471,20 @@ watch(devices, () => {
                 <SelectItem value="mjpeg" class="text-xs">MJPEG</SelectItem>
                 <SelectItem value="webrtc" class="text-xs">WebRTC</SelectItem>
                 <SelectItem value="host" class="text-xs">{{ t('actionbar.modeWebrtcDirect') }}</SelectItem>
-                <SelectItem value="direct" class="text-xs" :disabled="!webCodecsAvailable">
-                  {{ t('actionbar.modeDirect') }}
+                <SelectItem
+                  value="direct"
+                  :disabled="!!directH264UnavailableReason"
+                  :class="['text-xs', { 'opacity-50': directH264UnavailableReason }]"
+                >
+                  <div class="flex items-center gap-2">
+                    <span>{{ t('actionbar.modeDirect') }}</span>
+                    <span
+                      v-if="directH264UnavailableReason"
+                      class="text-[10px] text-muted-foreground"
+                    >
+                      {{ t('actionbar.directH264Unavailable', { reason: directH264UnavailableReason }) }}
+                    </span>
+                  </div>
                 </SelectItem>
               </SelectContent>
             </Select>
