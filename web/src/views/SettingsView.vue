@@ -1827,20 +1827,7 @@ watch(isWindows, () => {
                           </div>
                           <Switch v-model="config.hid_otg_functions.consumer" />
                         </div>
-                        <Separator />
-                        <div class="flex items-center justify-between gap-4">
-                          <div>
-                            <Label>{{ t('settings.otgFunctionClipboard') }}</Label>
-                          </div>
-                          <Switch v-model="config.hid_otg_clipboard" />
-                        </div>
-                        <Separator />
-                        <div class="flex items-center justify-between gap-4">
-                          <div>
-                            <Label>{{ t('settings.otgFunctionGamepad') }}</Label>
-                          </div>
-                          <Switch v-model="config.hid_otg_gamepad" />
-                        </div>
+
                         <Separator />
                         <div class="flex items-center justify-between gap-4">
                           <div>
@@ -1850,6 +1837,11 @@ watch(isWindows, () => {
                             v-model="config.hid_otg_keyboard_leds"
                             :disabled="isKeyboardLedToggleDisabled"
                           />
+                        </div>
+                        <Separator />
+                        <div class="flex items-center justify-between gap-4">
+                          <Label>{{ t('settings.uacMic') }}</Label>
+                          <Switch v-model="config.uac_enabled" />
                         </div>
                       </div>
                       <div class="space-y-3 rounded-md border border-border/60 p-3">
@@ -1872,10 +1864,21 @@ watch(isWindows, () => {
                           </p>
                           <Separator />
                         </template>
-                        <div class="flex items-center justify-between gap-4">
-                          <Label>{{ t('settings.uacMic') }}</Label>
-                          <Switch v-model="config.uac_enabled" />
-                        </div>
+                        <template v-if="config.hid_backend === 'otg'">
+                          <div class="flex items-center justify-between gap-4">
+                            <div>
+                              <Label>{{ t('settings.otgFunctionClipboard') }}</Label>
+                            </div>
+                            <Switch v-model="config.hid_otg_clipboard" />
+                          </div>
+                          <Separator />
+                          <div class="flex items-center justify-between gap-4">
+                            <div>
+                              <Label>{{ t('settings.otgFunctionGamepad') }}</Label>
+                            </div>
+                            <Switch v-model="config.hid_otg_gamepad" />
+                          </div>
+                        </template>
                       </div>
                     </div>
                     <div class="space-y-3 rounded-md border border-border/60 p-3">
