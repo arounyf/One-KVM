@@ -515,6 +515,8 @@ const config = ref({
     consumer: true,
   } as OtgHidFunctions,
   hid_otg_keyboard_leds: false,
+  hid_otg_clipboard: false,
+  hid_otg_gamepad: false,
   msd_enabled: false,
   msd_dir: '',
   msd_flash_inquiry_string: 'One-KVM Virtual Flash',
@@ -817,6 +819,8 @@ async function saveHidSettings(scope: 'features' | 'identity' = 'features') {
         hidUpdate.otg_profile = 'custom' as OtgHidProfile
         hidUpdate.otg_functions = { ...config.value.hid_otg_functions }
         hidUpdate.otg_keyboard_leds = config.value.hid_otg_keyboard_leds
+        hidUpdate.otg_clipboard = config.value.hid_otg_clipboard
+        hidUpdate.otg_gamepad = config.value.hid_otg_gamepad
       }
       if (scope === 'identity') {
         await configStore.updateHid(hidUpdate)
@@ -884,7 +888,7 @@ function hidFeatureSnapshot() {
           key.startsWith('msd_') ||
           key.startsWith('otg_network_') ||
           key.startsWith('uac_') ||
-          ['hid_otg_functions', 'hid_otg_keyboard_leds'].includes(key),
+          ['hid_otg_functions', 'hid_otg_keyboard_leds', 'hid_otg_clipboard', 'hid_otg_gamepad'].includes(key),
       ),
     ),
   })
@@ -929,6 +933,8 @@ async function loadHidConfig() {
         consumer: hid.otg_functions?.consumer ?? true,
       } as OtgHidFunctions,
       hid_otg_keyboard_leds: hid.otg_keyboard_leds ?? false,
+      hid_otg_clipboard: hid.otg_clipboard ?? false,
+      hid_otg_gamepad: hid.otg_gamepad ?? false,
       msd_enabled: msd?.enabled || false,
       msd_dir: msd?.msd_dir || '',
       msd_flash_inquiry_string: msd?.flash_inquiry_string || 'One-KVM Virtual Flash',
@@ -1820,6 +1826,20 @@ watch(isWindows, () => {
                             <Label>{{ t('settings.otgFunctionConsumer') }}</Label>
                           </div>
                           <Switch v-model="config.hid_otg_functions.consumer" />
+                        </div>
+                        <Separator />
+                        <div class="flex items-center justify-between gap-4">
+                          <div>
+                            <Label>{{ t('settings.otgFunctionClipboard') }}</Label>
+                          </div>
+                          <Switch v-model="config.hid_otg_clipboard" />
+                        </div>
+                        <Separator />
+                        <div class="flex items-center justify-between gap-4">
+                          <div>
+                            <Label>{{ t('settings.otgFunctionGamepad') }}</Label>
+                          </div>
+                          <Switch v-model="config.hid_otg_gamepad" />
                         </div>
                         <Separator />
                         <div class="flex items-center justify-between gap-4">

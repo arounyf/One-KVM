@@ -17,8 +17,8 @@ const DEFAULT_FEATURE_VISIBILITY: FeatureVisibility = {
   pasteText: true,
   gamepad: false,
   webTerminal: true,
-  airferry: true,
-  windowFit: true,
+  airferry: false,
+  windowFit: false,
   msd: true,
   stats: true,
 }

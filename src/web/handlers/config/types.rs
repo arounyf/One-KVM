@@ -471,6 +471,8 @@ pub struct HidConfigUpdate {
     pub otg_profile: Option<OtgHidProfile>,
     pub otg_functions: Option<OtgHidFunctionsUpdate>,
     pub otg_keyboard_leds: Option<bool>,
+    pub otg_clipboard: Option<bool>,
+    pub otg_gamepad: Option<bool>,
     pub mouse_absolute: Option<bool>,
 }
 
@@ -550,6 +552,12 @@ impl HidConfigUpdate {
         }
         if let Some(enabled) = self.otg_keyboard_leds {
             config.otg_keyboard_leds = enabled;
+        }
+        if let Some(enabled) = self.otg_clipboard {
+            config.otg_clipboard = enabled;
+        }
+        if let Some(enabled) = self.otg_gamepad {
+            config.otg_gamepad = enabled;
         }
         if let Some(absolute) = self.mouse_absolute {
             config.mouse_absolute = absolute;

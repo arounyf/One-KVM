@@ -157,6 +157,8 @@ fn detect_libcomposite_available(gadget_root: &std::path::Path) -> bool {
 pub fn run(config: &crate::config::AppConfig) -> OtgSelfCheckResponse {
     let hid_backend_is_otg = config.hid.backend.uses_otg_hid();
     let gadget_expected = hid_backend_is_otg
+        || (config.hid.backend.supports_otg_functions() && config.hid.otg_clipboard)
+        || (hid_backend_is_otg && config.hid.otg_gamepad)
         || config.msd.enabled
         || config.otg_network.enabled
         || config.uac.enabled;

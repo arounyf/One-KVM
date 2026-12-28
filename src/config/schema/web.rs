@@ -66,7 +66,7 @@ pub const MAX_INQUIRY_STRING_BYTES: usize = 28;
 impl Default for MsdConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             msd_dir: String::new(),
             flash_inquiry_string: DEFAULT_FLASH_INQUIRY_STRING.to_string(),
             cdrom_inquiry_string: DEFAULT_CDROM_INQUIRY_STRING.to_string(),

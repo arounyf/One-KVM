@@ -133,6 +133,10 @@ export interface HidConfig {
 	otg_profile?: OtgHidProfile;
 	otg_functions?: OtgHidFunctions;
 	otg_keyboard_leds?: boolean;
+	/** Add the OneClip CDC ACM serial function to the OTG gadget. */
+	otg_clipboard?: boolean;
+	/** Add a gamepad HID function (or combine it with consumer control). */
+	otg_gamepad?: boolean;
 	ch9329_port: string;
 	ch9329_baudrate: number;
 	ch9329_hybrid_mouse?: boolean;
@@ -511,6 +515,8 @@ export interface HidConfigUpdate {
 	otg_profile?: OtgHidProfile;
 	otg_functions?: OtgHidFunctionsUpdate;
 	otg_keyboard_leds?: boolean;
+	otg_clipboard?: boolean;
+	otg_gamepad?: boolean;
 	mouse_absolute?: boolean;
 }
 

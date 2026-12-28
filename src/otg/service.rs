@@ -72,6 +72,8 @@ pub(crate) struct OtgDesiredState {
     pub descriptor: GadgetDescriptor,
     pub hid_functions: Option<OtgHidFunctions>,
     pub keyboard_leds: bool,
+    pub clipboard_enabled: bool,
+    pub gamepad_enabled: bool,
     pub msd_enabled: bool,
     pub msd_lun_capacity: u8,
     pub msd_inquiry_strings: MsdInquiryStrings,
@@ -86,6 +88,8 @@ impl Default for OtgDesiredState {
             descriptor: GadgetDescriptor::default(),
             hid_functions: None,
             keyboard_leds: false,
+            clipboard_enabled: false,
+            gamepad_enabled: false,
             msd_enabled: false,
             msd_lun_capacity: 1,
             msd_inquiry_strings: MsdInquiryStrings::default(),
@@ -113,7 +117,13 @@ impl OtgDesiredState {
         };
 
         hid.validate_otg_functions()?;
-        let needs_udc = hid_functions.is_some() || msd.enabled || network.enabled || uac.enabled;
+        let clipboard_enabled = hid.backend.supports_otg_functions() && hid.otg_clipboard;
+        let gamepad_enabled = hid_functions.is_some() && hid.otg_gamepad;
+        let needs_udc = hid_functions.is_some()
+            || clipboard_enabled
+            || msd.enabled
+            || network.enabled
+            || uac.enabled;
         let udc = if needs_udc {
             hid.otg_udc
                 .as_ref()
@@ -134,6 +144,8 @@ impl OtgDesiredState {
             descriptor: GadgetDescriptor::from(&hid.otg_descriptor),
             hid_functions,
             keyboard_leds: hid.effective_otg_keyboard_leds(),
+            clipboard_enabled,
+            gamepad_enabled,
             msd_enabled: msd.enabled,
             msd_lun_capacity: 1,
             msd_inquiry_strings: MsdInquiryStrings::from(msd),
@@ -171,6 +183,8 @@ struct OtgServiceState {
     pub hid_paths: Option<HidDevicePaths>,
     pub hid_functions: Option<OtgHidFunctions>,
     pub keyboard_leds_enabled: bool,
+    pub clipboard_enabled: bool,
+    pub gamepad_enabled: bool,
     pub descriptor: Option<GadgetDescriptor>,
     pub error: Option<String>,
 }
@@ -190,6 +204,8 @@ impl Default for OtgServiceState {
             hid_paths: None,
             hid_functions: None,
             keyboard_leds_enabled: false,
+            clipboard_enabled: false,
+            gamepad_enabled: false,
             descriptor: None,
             error: None,
         }
@@ -315,6 +331,18 @@ impl OtgService {
         }
         if let Err(error) = self.apply_desired_state(desired.clone()).await {
             warn!("OTG apply failed, restoring previous desired state: {error}");
+            // Endpoint budget fallback: keyboard/mouse are mandatory; drop optional
+            // functions (gamepad, MSD, OneClip ACM) until the gadget can bind.
+            for (label, candidate) in endpoint_fallback_candidates(&desired) {
+                if let Ok(()) = self.apply_desired_state(candidate).await {
+                    let message = format!(
+                        "{error}; disabled optional {label} to fit USB endpoint budget"
+                    );
+                    warn!("{message}");
+                    self.mark_degraded(message.clone()).await;
+                    return Err(AppError::Config(message));
+                }
+            }
             let previous_empty = !previous.hid_enabled()
                 && !previous.msd_enabled
                 && !previous.network_enabled()
@@ -441,6 +469,8 @@ impl OtgService {
                 && state.configured_udc == desired.udc
                 && state.hid_functions == desired.hid_functions
                 && state.keyboard_leds_enabled == desired.keyboard_leds
+                && state.clipboard_enabled == desired.clipboard_enabled
+                && state.gamepad_enabled == desired.gamepad_enabled
                 && state.descriptor.as_ref() == Some(&desired.descriptor)
             {
                 debug!("OTG gadget already matches desired state");
@@ -488,11 +518,14 @@ impl OtgService {
             state.hid_paths = None;
             state.hid_functions = None;
             state.keyboard_leds_enabled = false;
+            state.clipboard_enabled = false;
+            state.gamepad_enabled = false;
             state.descriptor = None;
             state.error = None;
         }
 
         if !desired.hid_enabled()
+            && !desired.clipboard_enabled
             && !desired.msd_enabled
             && !desired.network_enabled()
             && !desired.uac.enabled
@@ -537,10 +570,12 @@ impl OtgService {
         };
 
         // CDC ACM virtual serial port for the OneClip clipboard agent.
-        if let Err(e) = manager.add_acm() {
-            let error = format!("Failed to add ACM function: {e}");
-            self.state.write().await.error = Some(error.clone());
-            return Err(AppError::Internal(error));
+        if desired.clipboard_enabled {
+            if let Err(e) = manager.add_acm() {
+                let error = format!("Failed to add ACM function: {e}");
+                self.state.write().await.error = Some(error.clone());
+                return Err(AppError::Internal(error));
+            }
         }
 
         if let Some(hid_functions) = desired.hid_functions.clone() {
@@ -585,9 +620,10 @@ impl OtgService {
 
             // Kernel f_hid supports at most 4 HID function instances. Combine
             // consumer control and gamepad into one interface (report IDs 1/2)
-            // when consumer is enabled; otherwise expose gamepad alone.
-            if hid_functions.consumer {
-                match manager.add_consumer_gamepad() {
+            // only when both are enabled; otherwise avoid spending an extra
+            // endpoint on an optional function.
+            match (hid_functions.consumer, desired.gamepad_enabled) {
+                (true, true) => match manager.add_consumer_gamepad() {
                     Ok(path) => {
                         paths.consumer = Some(path.clone());
                         paths.gamepad = Some(path);
@@ -597,16 +633,24 @@ impl OtgService {
                         self.state.write().await.error = Some(error.clone());
                         return Err(AppError::Internal(error));
                     }
-                }
-            } else {
-                match manager.add_gamepad() {
+                },
+                (true, false) => match manager.add_consumer_control() {
+                    Ok(path) => paths.consumer = Some(path),
+                    Err(e) => {
+                        let error = format!("Failed to add consumer HID function: {}", e);
+                        self.state.write().await.error = Some(error.clone());
+                        return Err(AppError::Internal(error));
+                    }
+                },
+                (false, true) => match manager.add_gamepad() {
                     Ok(gamepad) => paths.gamepad = Some(gamepad),
                     Err(e) => {
                         let error = format!("Failed to add gamepad HID function: {}", e);
                         self.state.write().await.error = Some(error.clone());
                         return Err(AppError::Internal(error));
                     }
-                }
+                },
+                (false, false) => {}
             }
 
             hid_paths = Some(paths);
@@ -734,11 +778,15 @@ impl OtgService {
             state.hid_paths = hid_paths;
             state.hid_functions = desired.hid_functions;
             state.keyboard_leds_enabled = desired.keyboard_leds;
+            state.clipboard_enabled = desired.clipboard_enabled;
+            state.gamepad_enabled = desired.gamepad_enabled;
             state.descriptor = Some(desired.descriptor);
             state.error = None;
         }
 
-        crate::clipboard::service().resume_bridge();
+        if desired.clipboard_enabled {
+            crate::clipboard::service().resume_bridge();
+        }
         info!("OTG gadget reconciled successfully");
         Ok(())
     }
@@ -778,6 +826,28 @@ impl OtgService {
         info!("OTG service shutdown complete");
         Ok(())
     }
+}
+
+fn endpoint_fallback_candidates(desired: &OtgDesiredState) -> Vec<(String, OtgDesiredState)> {
+    let mut candidates = Vec::new();
+    let mut current = desired.clone();
+    let mut dropped: Vec<&str> = Vec::new();
+    if current.gamepad_enabled {
+        current.gamepad_enabled = false;
+        dropped.push("gamepad");
+        candidates.push((dropped.join("+"), current.clone()));
+    }
+    if current.msd_enabled {
+        current.msd_enabled = false;
+        dropped.push("MSD");
+        candidates.push((dropped.join("+"), current.clone()));
+    }
+    if current.clipboard_enabled {
+        current.clipboard_enabled = false;
+        dropped.push("clipboard ACM");
+        candidates.push((dropped.join("+"), current.clone()));
+    }
+    candidates
 }
 
 fn cleanup_manager_or_combine(manager: &mut OtgGadgetManager, primary: String) -> AppError {

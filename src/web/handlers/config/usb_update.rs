@@ -341,6 +341,8 @@ mod tests {
             otg_profile: None,
             otg_functions: None,
             otg_keyboard_leds: None,
+            otg_clipboard: None,
+            otg_gamepad: None,
             mouse_absolute: None,
         }
     }
