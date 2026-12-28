@@ -7,6 +7,7 @@ use super::configfs::{
     write_file_if_exists, DEFAULT_GADGET_NAME, DEFAULT_USB_BCD_DEVICE, DEFAULT_USB_PRODUCT_ID,
     DEFAULT_USB_VENDOR_ID, USB_BCD_USB,
 };
+use super::acm::AcmFunction;
 use super::function::GadgetFunction;
 use super::hid::HidFunction;
 use super::msd::{MsdFunction, MsdInquiryStrings};
@@ -48,6 +49,7 @@ pub struct OtgGadgetManager {
     msd_instance: u8,
     network_instance: u8,
     uac_instance: u8,
+    acm_instance: u8,
     functions: Vec<Box<dyn GadgetFunction>>,
     bound_udc: Option<String>,
     created_by_us: bool,
@@ -75,7 +77,8 @@ impl OtgGadgetManager {
             msd_instance: 0,
             network_instance: 0,
             uac_instance: 0,
-            functions: Vec::with_capacity(4),
+            acm_instance: 0,
+            functions: Vec::with_capacity(5),
             bound_udc: None,
             created_by_us: false,
         }
@@ -134,6 +137,22 @@ impl OtgGadgetManager {
         Ok(device_path)
     }
 
+    pub fn add_gamepad(&mut self) -> Result<PathBuf> {
+        let func = HidFunction::gamepad(self.hid_instance);
+        let device_path = func.device_path();
+        self.add_function(Box::new(func))?;
+        self.hid_instance += 1;
+        Ok(device_path)
+    }
+
+    pub fn add_consumer_gamepad(&mut self) -> Result<PathBuf> {
+        let func = HidFunction::gamepad_consumer(self.hid_instance);
+        let device_path = func.device_path();
+        self.add_function(Box::new(func))?;
+        self.hid_instance += 1;
+        Ok(device_path)
+    }
+
     pub fn add_msd(
         &mut self,
         lun_capacity: u8,
@@ -160,6 +179,13 @@ impl OtgGadgetManager {
         self.add_function(Box::new(func))?;
         self.uac_instance += 1;
         Ok(func_clone)
+    }
+
+    pub fn add_acm(&mut self) -> Result<()> {
+        let func = AcmFunction::new(self.acm_instance);
+        self.add_function(Box::new(func))?;
+        self.acm_instance += 1;
+        Ok(())
     }
 
     fn add_function(&mut self, func: Box<dyn GadgetFunction>) -> Result<()> {

@@ -13,6 +13,7 @@ import {
 const props = defineProps<{
   minimal?: boolean
   textOnlyScale?: boolean
+  showScale?: boolean
   scaleMode?: VideoScaleMode
   sourceSizeAvailable?: boolean
   keyboardVisible?: boolean
@@ -56,7 +57,7 @@ function toggleScaleMode() {
     </Tooltip>
   </TooltipProvider>
 
-  <TooltipProvider v-if="!minimal">
+  <TooltipProvider v-if="!minimal && props.showScale !== false">
     <Tooltip>
       <TooltipTrigger as-child>
         <span data-fixed-action class="inline-flex">

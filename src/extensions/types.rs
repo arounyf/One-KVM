@@ -66,7 +66,7 @@ impl ExtensionStatus {
 pub struct TtydConfig {
     pub enabled: bool,
     pub shell: String,
-    /// 是否通过 tmux 启动持久终端会话（默认开启；tmux 不可用时回退到 shell）
+    /// 是否由 One-KVM 内置保持持久终端会话（默认开启，无需 tmux）
     pub use_tmux: bool,
 }
 
@@ -81,10 +81,24 @@ impl Default for TtydConfig {
 }
 
 #[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AirferryConfig {
+    pub enabled: bool,
+}
+
+impl Default for AirferryConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ExtensionsConfig {
     pub ttyd: TtydConfig,
+    pub airferry: AirferryConfig,
 }
 
 #[typeshare]
@@ -104,8 +118,16 @@ pub struct TtydInfo {
 
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AirferryInfo {
+    pub available: bool,
+    pub config: AirferryConfig,
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtensionsStatus {
     pub ttyd: TtydInfo,
+    pub airferry: AirferryInfo,
 }
 
 #[typeshare]

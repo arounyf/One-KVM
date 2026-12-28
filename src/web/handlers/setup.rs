@@ -199,18 +199,7 @@ pub async fn setup_init(
         new_config.rustdesk.enabled
     );
 
-    // Start extensions if enabled
-    if new_config.extensions.ttyd.enabled {
-        if let Err(e) = state
-            .extensions
-            .start(crate::extensions::ExtensionId::Ttyd, &new_config.extensions)
-            .await
-        {
-            tracing::warn!("Failed to start ttyd during setup: {}", e);
-        } else {
-            tracing::info!("ttyd started during setup");
-        }
-    }
+    // The built-in web terminal has no external process to start.
 
     // Start RustDesk if enabled
     if new_config.rustdesk.enabled {

@@ -1,13 +1,21 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Progress } from '@/components/ui/progress'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { CornerDownLeft, Square, AlertCircle } from 'lucide-vue-next'
-import { charToKey, analyzeText } from '@/lib/charToHid'
-import { hidApi } from '@/api'
+import {
+  analyzeText,
+  buildKeySequence,
+  type PasteRemoteOs,
+} from '@/lib/charToHid'
+import { keys } from '@/lib/keyboardMappings'
+import { useOneClipSync } from '@/composables/useOneClipSync'
+import { hidApi, clipboardApi, type ClipboardStatus } from '@/api'
 
 const emit = defineEmits<{
   (e: 'close'): void
@@ -22,23 +30,98 @@ const progress = ref(0)
 const currentChar = ref(0)
 const totalChars = ref(0)
 const abortController = ref<AbortController | null>(null)
+const sendingOneclip = ref(false)
+const oneclipStatus = ref<ClipboardStatus | null>(null)
+const oneclipError = ref('')
+let oneclipTimer: number | null = null
 
-const typingDelay = ref(10)
+const typingDelay = ref(0)
+
+const useOneClipDirect = computed(() => oneclipStatus.value?.connected === true)
+
+const {
+  enabled: oneclipSyncEnabled,
+  state: oneclipSyncState,
+  error: oneclipSyncError,
+  toggle: toggleOneclipSync,
+} = useOneClipSync()
+
+const REMOTE_OS_STORAGE_KEY = 'one-kvm.paste.remote-os'
+const remoteOs = ref<PasteRemoteOs>(loadRemoteOs())
+
+function loadRemoteOs(): PasteRemoteOs {
+  try {
+    const saved = localStorage.getItem(REMOTE_OS_STORAGE_KEY)
+    if (saved === 'windows' || saved === 'macos' || saved === 'linux') return saved
+  } catch {
+  }
+  return 'none'
+}
+
+watch(remoteOs, (value) => {
+  try {
+    localStorage.setItem(REMOTE_OS_STORAGE_KEY, value)
+  } catch {
+  }
+})
 
 const textAnalysis = computed(() => {
   if (!text.value) return null
-  return analyzeText(text.value)
+  return analyzeText(text.value, remoteOs.value)
 })
 
 const hasUntypableChars = computed(() => {
+  if (useOneClipDirect.value) return false
   return textAnalysis.value && textAnalysis.value.untypable > 0
 })
 
+const remoteOsHint = computed(() => {
+  switch (remoteOs.value) {
+    case 'windows':
+      return t('paste.remoteOsHintWindows')
+    case 'macos':
+      return t('paste.remoteOsHintMacos')
+    case 'linux':
+      return t('paste.remoteOsHintLinux')
+    default:
+      return ''
+  }
+})
+
+async function refreshOneClipStatus() {
+  try {
+    oneclipStatus.value = await clipboardApi.status()
+  } catch {
+  }
+}
+
+async function loadTargetClipboard() {
+  oneclipError.value = ''
+  try {
+    const response = await clipboardApi.latest()
+    if (response.text === null || response.text === undefined) {
+      oneclipError.value = t('paste.oneclipEmpty')
+      return
+    }
+    text.value = response.text
+  } catch (error) {
+    oneclipError.value = error instanceof Error ? error.message : t('paste.oneclipReadFailed')
+  }
+}
+
 onMounted(() => {
   textareaRef.value?.focus()
+  void refreshOneClipStatus()
+  oneclipTimer = window.setInterval(() => {
+    if (!isPasting.value) void refreshOneClipStatus()
+  }, 3000)
 })
 
 onUnmounted(() => {
+  if (oneclipTimer !== null) {
+    window.clearInterval(oneclipTimer)
+    oneclipTimer = null
+  }
   cancelPaste()
 })
 
@@ -56,36 +139,23 @@ function sleep(ms: number): Promise<void> {
 async function typeChar(char: string, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return false
 
-  const mapping = charToKey(char)
-  if (!mapping) {
+  const strokes = buildKeySequence(char, remoteOs.value)
+  if (!strokes) {
     return true
   }
 
-  const { key, shift } = mapping
-  const modifier = shift ? 0x02 : 0
-
   try {
-    await hidApi.keyboard('down', key, modifier)
-
-    await sleep(5)
-
-    if (signal.aborted) {
-      // Even if aborted, still send keyup to release the key
-      await hidApi.keyboard('up', key, modifier)
-      return false
+    // Send one character's complete HID sequence as a single queued batch.
+    // The device paces reports (8ms down / 4ms up) and sends them atomically,
+    // avoiding both HID queue overflow and Windows Alt+hex timing losses.
+    await hidApi.keyboardBatch(strokes)
+    if (!signal.aborted) {
+      const delay = strokes.length > 2 ? 100 : 20
+      await sleep(delay)
     }
-
-    await hidApi.keyboard('up', key, modifier)
-
-    await sleep(2)
-
-    return true
+    return !signal.aborted
   } catch (error) {
     console.error('[Paste] Failed to type character:', char, error)
-    try {
-      await hidApi.keyboard('up', key, modifier)
-    } catch {
-    }
     return false
   }
 }
@@ -96,6 +166,37 @@ async function typeChar(char: string, signal: AbortSignal): Promise<boolean> {
 async function handlePaste() {
   const textToType = text.value
   if (!textToType.trim()) return
+
+  if (useOneClipDirect.value) {
+    oneclipError.value = ''
+    isPasting.value = true
+    sendingOneclip.value = true
+    try {
+      await clipboardApi.send(textToType)
+      await sleep(150)
+      try {
+        // OneClip writes the target clipboard; send Ctrl+V so the text is
+        // actually pasted into the focused application on the target.
+        await hidApi.keyboardBatch([
+          { type: 'down', key: keys.ControlLeft, modifier: 0x01 },
+          { type: 'down', key: keys.KeyV, modifier: 0x01 },
+          { type: 'up', key: keys.KeyV, modifier: 0x01 },
+          { type: 'up', key: keys.ControlLeft, modifier: 0 },
+        ])
+      } catch (error) {
+        console.error('[Paste] Failed to send Ctrl+V after OneClip write:', error)
+      }
+      text.value = ''
+      emit('close')
+    } catch (error) {
+      oneclipError.value = error instanceof Error ? error.message : t('paste.oneclipSendFailed')
+      void refreshOneClipStatus()
+    } finally {
+      isPasting.value = false
+      sendingOneclip.value = false
+    }
+    return
+  }
 
   isPasting.value = true
   progress.value = 0
@@ -195,23 +296,88 @@ function handleKeydown(e: KeyboardEvent) {
       @keyup.stop
     />
 
-    <!-- Warning for untypable characters -->
-    <Alert v-if="hasUntypableChars && !isPasting" variant="warning">
-      <AlertCircle class="size-4 shrink-0 mt-0.5" />
-      <AlertTitle>{{ t('paste.untypableWarning') }}</AlertTitle>
-      <AlertDescription>
-          {{ t('paste.untypableChars', { chars: textAnalysis?.untypableChars.slice(0, 5).map(c => c === '\n' ? '\\n' : c === '\r' ? '\\r' : c === '\t' ? '\\t' : c).join(', ') }) }}
-          <span v-if="textAnalysis && textAnalysis.untypableChars.length > 5">...</span>
-      </AlertDescription>
-    </Alert>
+    <!-- OneClip clipboard bridge status -->
+    <div v-if="oneclipStatus" class="flex items-center gap-2 text-xs">
+      <span
+        class="inline-block size-2 rounded-full shrink-0"
+        :class="oneclipStatus.connected ? 'bg-emerald-500' : 'bg-muted-foreground/40'"
+      ></span>
+      <span class="text-muted-foreground">
+        {{ oneclipStatus.connected ? t('paste.oneclipConnected') : t('paste.oneclipDisconnected') }}
+      </span>
+      <Button
+        v-if="oneclipStatus.connected"
+        variant="outline"
+        size="sm"
+        class="ml-auto h-7 text-xs"
+        :disabled="isPasting"
+        @click="loadTargetClipboard"
+      >
+        {{ t('paste.oneclipRead') }}
+      </Button>
+    </div>
+    <div v-if="oneclipStatus?.connected" class="flex items-start justify-between gap-3 rounded-md border px-3 py-2 text-xs">
+      <div class="min-w-0 space-y-1">
+        <div class="font-medium">
+          {{ oneclipSyncEnabled ? t('paste.oneclipSyncActive') : t('paste.oneclipSync') }}
+        </div>
+        <div class="text-muted-foreground">{{ t('paste.oneclipSyncHint') }}</div>
+        <div v-if="oneclipSyncError" role="alert" class="text-destructive">
+          {{ t('paste.oneclipSyncError') }}
+        </div>
+      </div>
+      <Switch
+        :model-value="oneclipSyncEnabled"
+        :disabled="oneclipSyncState === 'starting'"
+        :aria-label="t('paste.oneclipSync')"
+        @update:model-value="() => void toggleOneclipSync()"
+      />
+    </div>
+    <p v-if="oneclipError" role="alert" class="text-xs text-destructive">{{ oneclipError }}</p>
+
+    <template v-if="!useOneClipDirect">
+      <!-- Target OS selection for Unicode input via keyboard sequences -->
+      <div class="flex items-center gap-2">
+        <span class="text-xs text-muted-foreground shrink-0">{{ t('paste.remoteOs') }}</span>
+        <Select
+          :model-value="remoteOs"
+          :disabled="isPasting"
+          @update:model-value="value => remoteOs = value as PasteRemoteOs"
+        >
+          <SelectTrigger id="paste-remote-os" class="h-8 flex-1 text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">{{ t('paste.remoteOsNone') }}</SelectItem>
+            <SelectItem value="windows">{{ t('paste.remoteOsWindows') }}</SelectItem>
+            <SelectItem value="macos">{{ t('paste.remoteOsMacos') }}</SelectItem>
+            <SelectItem value="linux">{{ t('paste.remoteOsLinux') }}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <p v-if="remoteOsHint" class="text-xs text-muted-foreground">
+        {{ remoteOsHint }}
+      </p>
+
+      <!-- Warning for untypable characters -->
+      <Alert v-if="hasUntypableChars && !isPasting" variant="warning">
+        <AlertCircle class="size-4 shrink-0 mt-0.5" />
+        <AlertTitle>{{ t('paste.untypableWarning') }}</AlertTitle>
+        <AlertDescription>
+            {{ t('paste.untypableChars', { chars: textAnalysis?.untypableChars.slice(0, 5).map(c => c === '\n' ? '\\n' : c === '\r' ? '\\r' : c === '\t' ? '\\t' : c).join(', ') }) }}
+            <span v-if="textAnalysis && textAnalysis.untypableChars.length > 5">...</span>
+            <span v-if="remoteOs === 'none'" class="block">{{ t('paste.untypableSelectOs') }}</span>
+        </AlertDescription>
+      </Alert>
+    </template>
 
     <!-- Progress indicator during paste -->
     <div v-if="isPasting" class="space-y-2">
       <div class="flex items-center justify-between text-xs text-muted-foreground">
-        <span>{{ t('paste.typing') }}</span>
-        <span>{{ currentChar }} / {{ totalChars }}</span>
+        <span>{{ sendingOneclip ? t('paste.oneclipSending') : t('paste.typing') }}</span>
+        <span v-if="!sendingOneclip">{{ currentChar }} / {{ totalChars }}</span>
       </div>
-      <Progress :model-value="progress" class="h-2" />
+      <Progress v-if="!sendingOneclip" :model-value="progress" class="h-2" />
     </div>
 
     <div class="flex items-center justify-between">

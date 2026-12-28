@@ -1,12 +1,12 @@
 [package]
 name = "qr-protocol"
-version = "1.2.8"
+version = "2.0.1"
 edition = "2021"
 license = "MIT"
-description = "AirFerry wire protocol for native reception"
+description = "AirFerry AF2 chunk compression codecs"
 
 [dependencies]
-raptorq-core = { git = "https://github.com/UR-SillyB/AirFerry", rev = "8a72ab86dee9d8f19b74bfec56c270101c5980ba" }
+raptorq-core = { path = "../raptorq-core" }
 crc32fast = "1.4"
 sha2 = "0.10"
 thiserror = "1"
@@ -16,4 +16,4 @@ xz2 = "0.1"
 
 [features]
 default = []
-serde = ["dep:serde", "raptorq-core/serde"]
+serde = ["dep:serde"]

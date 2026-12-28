@@ -11,7 +11,6 @@ import UsbDevicesCard from '@/components/UsbDevicesCard.vue'
 import DeviceDiagnosticsSettings from '@/components/DeviceDiagnosticsSettings.vue'
 import VideoSettings from '@/components/VideoSettings.vue'
 import VideoCaptureSettings from '@/components/VideoCaptureSettings.vue'
-import SystemDeviceControls from '@/components/SystemDeviceControls.vue'
 
 import McpSettingsCard from '@/components/McpSettingsCard.vue'
 import HidDeviceSettings from '@/components/HidDeviceSettings.vue'
@@ -36,7 +35,6 @@ import {
 } from '@/api'
 import type {
   ExtensionsStatus,
-  ExtensionStatus,
   AtxDriverType,
   ActiveLevel,
   AtxDevices,
@@ -117,12 +115,20 @@ import {
   Trash2,
   ExternalLink,
   Copy,
-  ScreenShare,
+  MonitorSmartphone,
+  Tv,
+  Video,
+  ServerCog,
   Globe,
   Loader2,
   AlertTriangle,
   Bot,
   ClipboardPaste,
+  Gamepad2,
+  QrCode,
+  HardDrive,
+  BarChart3,
+  Scaling,
   Wrench,
   PanelTop,
   PanelLeft,
@@ -164,7 +170,11 @@ const SETTINGS_SECTION_IDS = [
   'environment',
   'other',
   'ext-ttyd',
-  'third-party-access',
+  'ext-airferry',
+  'ext-rustdesk',
+  'ext-vnc',
+  'ext-rtsp',
+  'ext-redfish',
   'mcp',
   'about',
 ] as const
@@ -200,17 +210,22 @@ const navGroups = computed(() => [
     title: t('settings.extensions'),
     items: [
       { id: 'ext-ttyd', label: t('extensions.ttyd.title'), icon: Terminal },
+      { id: 'ext-airferry', label: t('extensions.airferry.title'), icon: QrCode },
+      { id: 'ext-rustdesk', label: t('extensions.rustdesk.title'), icon: MonitorSmartphone },
+      { id: 'ext-vnc', label: t('extensions.vnc.title'), icon: Tv },
+      { id: 'ext-rtsp', label: t('extensions.rtsp.title'), icon: Video },
+      { id: 'ext-redfish', label: t('settings.redfishTitle'), icon: ServerCog },
       { id: 'mcp', label: t('mcp.title'), icon: Bot },
-      {
-        id: 'third-party-access',
-        label: t('extensions.thirdPartyAccess.title'),
-        icon: ScreenShare,
-      },
     ],
   },
 ].map(group => ({ ...group, items: group.items.filter(item => {
   if (item.id === 'mcp') return hasFeature('mcp')
   if (item.id === 'ext-ttyd') return hasFeature('terminal')
+  if (item.id === 'ext-airferry') return hasFeature('airferry')
+  if (item.id === 'ext-rustdesk') return systemStore.platform?.rustdesk.available === true
+  if (item.id === 'ext-vnc') return hasFeature('vnc')
+  if (item.id === 'ext-rtsp') return hasFeature('rtsp')
+  if (item.id === 'ext-redfish') return hasFeature('redfish')
   return true
 }) })).filter(group => group.items.length > 0))
 
@@ -235,8 +250,16 @@ function sectionSubtitleKey(id: string): string {
   switch (id) {
     case 'ext-ttyd':
       return 'extTtydSubtitle'
-    case 'third-party-access':
-      return 'thirdPartyAccessSubtitle'
+    case 'ext-airferry':
+      return 'extAirferrySubtitle'
+    case 'ext-rustdesk':
+      return 'extRustdeskSubtitle'
+    case 'ext-vnc':
+      return 'extVncSubtitle'
+    case 'ext-rtsp':
+      return 'extRtspSubtitle'
+    case 'ext-redfish':
+      return 'extRedfishSubtitle'
     default:
       return `${id}Subtitle`
   }
@@ -257,15 +280,21 @@ function selectSection(id: string) {
 function normalizeSettingsSection(value: unknown): SettingsSectionId | null {
   if (typeof value !== 'string') return null
   if (value === 'access-control') return 'account'
-  if (value === 'redfish') return 'third-party-access'
   if (value === 'msd') return 'hid'
-  if (value === 'ext-rustdesk' || value === 'ext-vnc' || value === 'ext-rtsp')
-    return 'third-party-access'
+  if (value === 'redfish') return 'ext-redfish'
+  if (value === 'third-party-access') {
+    if (systemStore.platform?.rustdesk.available) return 'ext-rustdesk'
+    if (hasFeature('vnc')) return 'ext-vnc'
+    if (hasFeature('rtsp')) return 'ext-rtsp'
+    if (hasFeature('redfish')) return 'ext-redfish'
+    return 'ext-rustdesk'
+  }
   return isSettingsSectionId(value) ? value : null
 }
 
 function ensureVisibleSection() {
-  if (!SETTINGS_SECTION_ID_SET.has(activeSection.value)) {
+  const visibleIds = new Set(navGroups.value.flatMap(group => group.items.map(item => item.id)))
+  if (!visibleIds.has(activeSection.value)) {
     activeSection.value = 'appearance'
   }
 }
@@ -294,14 +323,25 @@ async function loadSectionData(section: SettingsSectionId) {
     case 'ext-ttyd':
       await loadExtensions()
       return
-    case 'third-party-access':
+    case 'ext-airferry':
+      await loadExtensions('airferry')
+      return
+    case 'ext-rustdesk':
+      await Promise.all([
+        systemStore.platform?.rustdesk.available ? loadRustdeskConfig() : Promise.resolve(),
+        systemStore.platform?.rustdesk.available ? loadRustdeskPassword() : Promise.resolve(),
+      ])
+      return
+    case 'ext-vnc':
+      if (hasFeature('vnc')) await loadVncConfig()
+      return
+    case 'ext-rtsp':
+      if (hasFeature('rtsp')) await loadRtspConfig()
+      return
+    case 'ext-redfish':
       await Promise.all([
         loadWebServerConfig(),
         hasFeature('redfish') ? loadRedfishConfig() : Promise.resolve(),
-        systemStore.platform?.rustdesk.available ? loadRustdeskConfig() : Promise.resolve(),
-        systemStore.platform?.rustdesk.available ? loadRustdeskPassword() : Promise.resolve(),
-        hasFeature('rtsp') ? loadRtspConfig() : Promise.resolve(),
-        hasFeature('vnc') ? loadVncConfig() : Promise.resolve(),
       ])
       return
     case 'about':
@@ -312,17 +352,12 @@ async function loadSectionData(section: SettingsSectionId) {
 const showPasswords = ref(false)
 const extensions = ref<ExtensionsStatus | null>(null)
 const extensionsLoading = ref(false)
-const extensionLogs = ref<Record<string, string[]>>({
-  ttyd: [],
-})
-const showLogs = ref<Record<string, boolean>>({
-  ttyd: false,
-})
 
 const showTerminalDialog = ref(false)
 
 const extConfig = ref({
   ttyd: { enabled: false, use_tmux: true },
+  airferry: { enabled: true },
 })
 
 const { copy: clipboardCopy } = useClipboard()
@@ -961,13 +996,16 @@ async function loadHidDeviceOptions() {
   await Promise.all([loadDeviceConfig(), loadOtgNetworkInterfaces()])
 }
 
-async function loadExtensions(only?: ExtensionConfigId) {
+async function loadExtensions(only?: ExtensionConfigId | 'airferry') {
   extensionsLoading.value = true
   try {
     extensions.value = await extensionsApi.getAll()
     if (extensions.value && (!only || only === 'ttyd')) {
       const ttyd = extensions.value.ttyd.config
       extConfig.value.ttyd = { enabled: ttyd.enabled, use_tmux: ttyd.use_tmux }
+    }
+    if (extensions.value && (!only || only === 'airferry')) {
+      extConfig.value.airferry = { enabled: extensions.value.airferry.config.enabled }
     }
   } catch {
   } finally {
@@ -980,41 +1018,38 @@ type ExtensionConfigId = 'ttyd'
 const extensionBusy = ref<Record<ExtensionConfigId, boolean>>({
   ttyd: false,
 })
-async function startExtension(id: ExtensionConfigId) {
-  if (extensionBusy.value[id]) return
-  extensionBusy.value[id] = true
+const airferryBusy = ref(false)
+
+async function setAirferryEnabled(enabled: boolean) {
+  if (airferryBusy.value) return
+  airferryBusy.value = true
   try {
-    await persistExtensionConfig(id)
-    await extensionsApi.start(id)
-    await loadExtensions(id)
+    const config = await extensionsApi.updateAirferry({ enabled })
+    extConfig.value.airferry.enabled = config.enabled
+    if (extensions.value) extensions.value.airferry.config = config
+    toast.success(t('settingsUi.saveDone'))
   } catch {
   } finally {
-    extensionBusy.value[id] = false
+    airferryBusy.value = false
   }
 }
-
-async function stopExtension(id: ExtensionConfigId) {
-  if (extensionBusy.value[id]) return
-  extensionBusy.value[id] = true
-  try {
-    await extensionsApi.stop(id)
-    await loadExtensions(id)
-  } catch {
-  } finally {
-    extensionBusy.value[id] = false
-  }
-}
-
-async function refreshExtensionLogs(id: ExtensionConfigId) {
-  try {
-    const result = await extensionsApi.logs(id, 100)
-    extensionLogs.value[id] = result.logs
-  } catch {}
-}
-
 async function persistExtensionConfig(id: ExtensionConfigId) {
   if (id === 'ttyd') {
     await extensionsApi.updateTtyd(extConfig.value.ttyd)
+  }
+}
+
+async function setTtydEnabled(enabled: boolean) {
+  if (extensionBusy.value.ttyd) return
+  extensionBusy.value.ttyd = true
+  try {
+    const config = await extensionsApi.updateTtyd({ enabled })
+    extConfig.value.ttyd.enabled = config.enabled
+    if (extensions.value) extensions.value.ttyd.config = config
+    toast.success(t('settingsUi.saveDone'))
+  } catch {
+  } finally {
+    extensionBusy.value.ttyd = false
   }
 }
 
@@ -1031,10 +1066,6 @@ async function saveExtensionConfig(id: ExtensionConfigId) {
     extensionBusy.value[id] = false
     loading.value = false
   }
-}
-
-function isExtRunning(status: ExtensionStatus | undefined): boolean {
-  return status?.state === 'running'
 }
 
 function openTerminal() {
@@ -1650,12 +1681,6 @@ watch(isWindows, () => {
               >
               <CardContent class="space-y-1">
                 <div class="settings-toggle flex items-center justify-between gap-4 px-3 py-3">
-                  <Label for="feature-airferry" class="min-w-0 font-normal">
-                    <span class="block text-sm">{{ t('airferry.setting') }}</span>
-                  </Label>
-                  <Switch id="feature-airferry" v-model="featureVisibility.airferry" />
-                </div>
-                <div class="settings-toggle flex items-center justify-between gap-4 px-3 py-3">
                   <Label for="feature-power" class="flex min-w-0 items-center gap-2 font-normal">
                     <Power class="size-4 shrink-0 text-muted-foreground" />
                     <span class="truncate">{{ t('actionbar.power') }}</span>
@@ -1674,6 +1699,16 @@ watch(isWindows, () => {
                 </div>
                 <div class="settings-toggle flex items-center justify-between gap-4 px-3 py-3">
                   <Label
+                    for="feature-gamepad"
+                    class="flex min-w-0 items-center gap-2 font-normal"
+                  >
+                    <Gamepad2 class="size-4 shrink-0 text-muted-foreground" />
+                    <span class="truncate">{{ t('actionbar.gamepad') }}</span>
+                  </Label>
+                  <Switch id="feature-gamepad" v-model="featureVisibility.gamepad" />
+                </div>
+                <div class="settings-toggle flex items-center justify-between gap-4 px-3 py-3">
+                  <Label
                     for="feature-web-terminal"
                     class="flex min-w-0 items-center gap-2 font-normal"
                   >
@@ -1681,6 +1716,46 @@ watch(isWindows, () => {
                     <span class="truncate">{{ t('actionbar.webTerminal') }}</span>
                   </Label>
                   <Switch id="feature-web-terminal" v-model="featureVisibility.webTerminal" />
+                </div>
+                <div class="settings-toggle flex items-center justify-between gap-4 px-3 py-3">
+                  <Label
+                    for="feature-airferry"
+                    class="flex min-w-0 items-center gap-2 font-normal"
+                  >
+                    <QrCode class="size-4 shrink-0 text-muted-foreground" />
+                    <span class="truncate">{{ t('airferry.title') }}</span>
+                  </Label>
+                  <Switch id="feature-airferry" v-model="featureVisibility.airferry" />
+                </div>
+                <div class="settings-toggle flex items-center justify-between gap-4 px-3 py-3">
+                  <Label
+                    for="feature-window-fit"
+                    class="flex min-w-0 items-center gap-2 font-normal"
+                  >
+                    <Scaling class="size-4 shrink-0 text-muted-foreground" />
+                    <span class="truncate">{{ t('actionbar.windowFit') }}</span>
+                  </Label>
+                  <Switch id="feature-window-fit" v-model="featureVisibility.windowFit" />
+                </div>
+                <div class="settings-toggle flex items-center justify-between gap-4 px-3 py-3">
+                  <Label
+                    for="feature-msd"
+                    class="flex min-w-0 items-center gap-2 font-normal"
+                  >
+                    <HardDrive class="size-4 shrink-0 text-muted-foreground" />
+                    <span class="truncate">{{ t('actionbar.virtualMedia') }}</span>
+                  </Label>
+                  <Switch id="feature-msd" v-model="featureVisibility.msd" />
+                </div>
+                <div class="settings-toggle flex items-center justify-between gap-4 px-3 py-3">
+                  <Label
+                    for="feature-stats"
+                    class="flex min-w-0 items-center gap-2 font-normal"
+                  >
+                    <BarChart3 class="size-4 shrink-0 text-muted-foreground" />
+                    <span class="truncate">{{ t('actionbar.stats') }}</span>
+                  </Label>
+                  <Switch id="feature-stats" v-model="featureVisibility.stats" />
                 </div>
               </CardContent>
             </Card>
@@ -2137,7 +2212,6 @@ watch(isWindows, () => {
           <DeviceDiagnosticsSettings :active="activeSection === 'environment'" :hid-backend="config.hid_backend" />
 
           <div v-show="activeSection === 'other'" class="space-y-4">
-            <SystemDeviceControls />
             <WatchdogControl :active="activeSection === 'other'" />
 
             <UsbDevicesCard :active="activeSection === 'other'" />
@@ -2963,138 +3037,121 @@ watch(isWindows, () => {
             </Card>
           </div>
 
-          <!-- ttyd Section -->
+          <!-- Web Terminal Section -->
           <div v-show="activeSection === 'ext-ttyd'" class="space-y-4">
             <Card>
               <CardHeader class="settings-card-heading"
                 ><CardTitle :help="t('extensions.ttyd.desc')">{{
                   t('extensions.ttyd.title')
                 }}</CardTitle>
-                <div class="settings-card-actions">
-                  <div class="settings-service-actions" v-if="extensions?.ttyd?.available">
+                <div class="settings-card-actions" v-if="extensions?.ttyd?.available">
+                  <div class="settings-service-actions">
                     <Button
                       variant="outline"
-                      :aria-label="t('extensions.start') + ' ' + t('extensions.ttyd.title')"
-                      :disabled="
-                        extensionsLoading ||
-                        isExtRunning(extensions?.ttyd?.status) ||
-                        extensionBusy.ttyd
-                      "
                       size="sm"
-                      @click="startExtension('ttyd')"
+                      :disabled="extensionBusy.ttyd || extConfig.ttyd.enabled"
+                      @click="setTtydEnabled(true)"
                     >
                       <Play class="size-4 mr-1" />
                       {{ t('extensions.start') }}
                     </Button>
                     <Button
-                      :aria-label="t('extensions.stop') + ' ' + t('extensions.ttyd.title')"
-                      :disabled="
-                        extensionsLoading ||
-                        !isExtRunning(extensions?.ttyd?.status) ||
-                        extensionBusy.ttyd
-                      "
-                      size="sm"
                       variant="outline"
-                      @click="stopExtension('ttyd')"
+                      size="sm"
+                      :disabled="extensionBusy.ttyd || !extConfig.ttyd.enabled"
+                      @click="setTtydEnabled(false)"
                     >
                       <Square class="size-4 mr-1" />
                       {{ t('extensions.stop') }}
                     </Button>
                   </div>
-                  <div class="settings-save-action" v-if="extensions?.ttyd?.available">
+                  <div class="settings-save-action">
                     <Button
-                      :disabled="
-                        loading || isExtRunning(extensions?.ttyd?.status) || extensionBusy.ttyd
-                      "
+                      :disabled="loading || extensionBusy.ttyd"
                       @click="saveExtensionConfig('ttyd')"
                     >
                       <Loader2 v-if="extensionBusy.ttyd" class="size-4 mr-2 animate-spin" /><Save v-else class="size-4 mr-2" />{{ t('common.save') }}
                     </Button>
                   </div>
-                </div></CardHeader
-              >
+                </div>
+              </CardHeader>
               <CardContent class="space-y-4">
                 <div
                   v-if="!extensions?.ttyd?.available"
                   class="text-sm text-muted-foreground bg-muted p-3 rounded-md"
                 >
-                  {{
-                    t('extensions.binaryNotFound', {
-                      path: isWindows ? 'ttyd.win32.exe' : '/usr/bin/ttyd',
-                    })
-                  }}
+                  {{ t('extensions.terminalUnavailable') }}
                 </div>
                 <template v-else>
-                  <!-- Status and controls -->
-                  <div v-if="isExtRunning(extensions?.ttyd?.status)" class="settings-inline-actions">
-                    <Button
-                      v-if="isExtRunning(extensions?.ttyd?.status)"
-                      size="sm"
-                      variant="default"
-                      @click="openTerminal"
-                    >
+                  <div class="space-y-1">
+                    <Label for="terminal-enabled">{{ t('extensions.ttyd.enabled') }}</Label>
+                    <p class="text-sm text-muted-foreground">
+                      {{ t('extensions.ttyd.enabledHint') }}
+                    </p>
+                  </div>
+                  <div v-if="extConfig.ttyd.enabled" class="settings-inline-actions">
+                    <Button size="sm" variant="default" @click="openTerminal">
                       <Terminal class="size-4 mr-1" />
                       {{ t('extensions.ttyd.open') }}
                     </Button>
                   </div>
-                  <!-- Config -->
-                  <div class="settings-field-list grid gap-4">
-                    <div class="settings-toggle flex items-center justify-between">
-                      <Label>{{ t('extensions.autoStart') }}</Label>
-                      <Switch
-                        v-model="extConfig.ttyd.enabled"
-                        :disabled="isExtRunning(extensions?.ttyd?.status)"
-                      />
+                  <div class="flex items-center justify-between gap-4">
+                    <div class="min-w-0 flex-1 space-y-1">
+                      <Label for="terminal-tmux">{{ t('extensions.ttyd.useTmux') }}</Label>
+                      <p class="text-sm text-muted-foreground">
+                        {{ t('extensions.ttyd.useTmuxHint') }}
+                      </p>
                     </div>
-                    <div class="settings-toggle flex items-center justify-between">
-                      <Label>{{ t('extensions.ttyd.useTmux') }}</Label>
-                      <Switch
-                        v-model="extConfig.ttyd.use_tmux"
-                        :disabled="isExtRunning(extensions?.ttyd?.status)"
-                      />
-                    </div>
-                  </div>
-                  <!-- Logs -->
-                  <div class="space-y-2">
-                    <Collapsible
-                      v-model:open="showLogs.ttyd"
-                      @update:open="(open) => open && refreshExtensionLogs('ttyd')"
-                    >
-                      <CollapsibleTrigger as-child
-                        ><Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          class="gap-2 text-muted-foreground"
-                          ><ChevronRight
-                            :class="[
-                              'size-4 transition-transform',
-                              showLogs.ttyd ? 'rotate-90' : '',
-                            ]"
-                          />{{ t('extensions.viewLogs') }}</Button
-                        ></CollapsibleTrigger
-                      >
-                      <CollapsibleContent class="space-y-2 pt-2">
-                        <pre
-                          class="p-3 bg-muted rounded-md text-xs max-h-48 overflow-auto font-mono"
-                          >{{
-                            (extensionLogs.ttyd || []).join('\n') || t('extensions.noLogs')
-                          }}</pre
-                        >
-                        <Button variant="ghost" size="sm" @click="refreshExtensionLogs('ttyd')">
-                          <RefreshCw class="size-3 mr-1" />
-                          {{ t('common.refresh') }}
-                        </Button>
-                      </CollapsibleContent>
-                    </Collapsible>
+                    <Switch id="terminal-tmux" v-model="extConfig.ttyd.use_tmux" />
                   </div>
                 </template>
               </CardContent>
             </Card>
           </div>
 
+          <!-- AirFerry Section -->
+          <div v-show="activeSection === 'ext-airferry'" class="space-y-4">
+            <Card>
+              <CardHeader class="settings-card-heading"
+                ><CardTitle :help="t('extensions.airferry.desc')">{{
+                  t('extensions.airferry.title')
+                }}</CardTitle>
+                <div class="settings-card-actions">
+                  <div class="settings-service-actions">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      :disabled="extensionsLoading || airferryBusy || extConfig.airferry.enabled"
+                      @click="setAirferryEnabled(true)"
+                    >
+                      <Play class="size-4 mr-1" />
+                      {{ t('extensions.start') }}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      :disabled="extensionsLoading || airferryBusy || !extConfig.airferry.enabled"
+                      @click="setAirferryEnabled(false)"
+                    >
+                      <Square class="size-4 mr-1" />
+                      {{ t('extensions.stop') }}
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent class="space-y-4">
+                <div class="space-y-1">
+                  <Label for="airferry-enabled">{{ t('extensions.airferry.enabled') }}</Label>
+                  <p class="text-sm text-muted-foreground">
+                    {{ t('extensions.airferry.enabledHint') }}
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
           <!-- RTSP Section -->
-          <div v-show="activeSection === 'third-party-access'" class="settings-section-services">
+          <div v-show="activeSection === 'ext-rtsp'" class="settings-section-services">
             <Card v-if="hasFeature('rtsp')">
               <CardHeader class="settings-card-heading"
                 ><CardTitle :help="t('extensions.rtsp.desc')">{{
@@ -3261,7 +3318,7 @@ watch(isWindows, () => {
           </div>
 
           <!-- VNC Section -->
-          <div v-show="activeSection === 'third-party-access'" class="settings-section-services">
+          <div v-show="activeSection === 'ext-vnc'" class="settings-section-services">
             <Card v-if="hasFeature('vnc')">
               <CardHeader class="settings-card-heading"
                 ><CardTitle :help="t('extensions.vnc.desc')">{{
@@ -3419,7 +3476,7 @@ watch(isWindows, () => {
           </div>
 
           <!-- RustDesk Section -->
-          <div v-show="activeSection === 'third-party-access'" class="settings-section-services">
+          <div v-show="activeSection === 'ext-rustdesk'" class="settings-section-services">
             <Card v-if="systemStore.platform?.rustdesk.available">
               <CardHeader class="settings-card-heading"
                 ><CardTitle :help="t('extensions.rustdesk.desc')">{{
@@ -3693,7 +3750,7 @@ watch(isWindows, () => {
           </div>
 
           <!-- Redfish Section -->
-          <div v-show="activeSection === 'third-party-access'" class="settings-section-services">
+          <div v-show="activeSection === 'ext-redfish'" class="settings-section-services">
             <!-- Auto-restart: restarting progress -->
             <div
               v-if="autoRestarting"

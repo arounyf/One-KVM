@@ -23,6 +23,8 @@ allwinner = ["hwcodec/allwinner"]
 
 [dependencies]
 one-kvm-airferry-core = { path = "libs/airferry-core", optional = true }
+oneclip-protocol = { path = "libs/oneclip-protocol" }
+prost = "0.14"
 # Async runtime
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt", "io"] }

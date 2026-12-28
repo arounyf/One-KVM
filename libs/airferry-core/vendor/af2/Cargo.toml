@@ -1,0 +1,19 @@
+[package]
+name = "af2"
+version = "2.0.1"
+edition = "2021"
+license = "MIT"
+description = "AirFerry Protocol 2 (AF2) core"
+
+[dependencies]
+blake3 = "1"
+raptorq = "2.0"
+raptorq-core = { path = "../raptorq-core" }
+qr-protocol = { path = "../qr-protocol" }
+crc32fast = "1.4"
+thiserror = "1"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

@@ -52,7 +52,7 @@ export function terminalTheme(): TerminalTheme {
 }
 
 /** 优先用本机编程字体，缺失时回落到系统等宽字体 */
-const TERMINAL_FONT = [
+export const TERMINAL_FONT = [
   '"JetBrains Mono"',
   '"Cascadia Code"',
   '"Fira Code"',
@@ -62,17 +62,3 @@ const TERMINAL_FONT = [
   'Menlo',
   'monospace',
 ].join(', ')
-
-/** ttyd 支持通过 URL query 覆盖 xterm.js 的 client option。 */
-export function terminalUrl(): string {
-  const params = new URLSearchParams({
-    theme: JSON.stringify(DARK_THEME),
-    fontFamily: TERMINAL_FONT,
-    fontSize: '14',
-    cursorBlink: 'true',
-    cursorStyle: 'bar',
-    scrollback: '5000',
-    disableLeaveAlert: 'true',
-  })
-  return `/api/terminal/?${params.toString()}`
-}

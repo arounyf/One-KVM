@@ -1,16 +1,5 @@
 export const settingsUiZh = {
   watchdogAutoReset: '启用自动复位',
-  deviceControls: '设备操作',
-  deviceControlsHelp: '管理运行 One-KVM 的设备',
-  reboot: '重启',
-  poweroff: '关机',
-  rebootConfirm: '确认重启设备？',
-  poweroffConfirm: '确认关闭设备？',
-  rebootDescription: '将重启运行 One-KVM 的设备，当前连接会中断。启动完成后可重新连接。',
-  poweroffDescription: '将关闭运行 One-KVM 的设备，当前连接会中断。关机后需要手动重新上电。',
-  rebootSent: '重启请求已发送，请等待设备重新启动后再连接。',
-  poweroffSent: '关机请求已发送，设备即将关闭。',
-  deviceActionFailed: '操作请求未能发送，请重试。',
 
   mcpRate: '请求频率（次/秒）',
   help: '查看提示',
@@ -77,19 +66,6 @@ export const settingsUiZh = {
 }
 export const settingsUiEn = {
   watchdogAutoReset: 'Enable automatic recovery',
-  deviceControls: 'Device controls',
-  deviceControlsHelp: 'Manage the device running One-KVM',
-  reboot: 'Restart',
-  poweroff: 'Shut down',
-  rebootConfirm: 'Restart this device?',
-  poweroffConfirm: 'Shut down this device?',
-  rebootDescription:
-    'The device running One-KVM will restart and disconnect this session. Reconnect after startup.',
-  poweroffDescription:
-    'The device running One-KVM will shut down and disconnect this session. You will need to power it on manually.',
-  rebootSent: 'Restart requested. Reconnect after the device starts up.',
-  poweroffSent: 'Shutdown requested. The device will turn off shortly.',
-  deviceActionFailed: 'Could not send the request. Please try again.',
 
   mcpRate: 'Requests per second',
   help: 'Show help',

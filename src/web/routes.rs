@@ -115,6 +115,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             get(handlers::hid_ch9329_descriptor),
         )
         .route("/hid/reset", post(handlers::hid_reset))
+        // OneClip serial clipboard bridge
+        .route("/clipboard/status", get(handlers::clipboard_status))
+        .route("/clipboard/latest", get(handlers::clipboard_latest))
+        .route("/clipboard/send", post(handlers::clipboard_send))
         // WebSocket HID endpoint (for MJPEG mode)
         .route("/ws/hid", any(ws_hid_handler))
         // H.264 直连(WebCodecs)—— 不经过 WebRTC/ICE
@@ -217,12 +221,9 @@ pub fn create_router(state: Arc<AppState>) -> Router {
 
     #[cfg(feature = "terminal")]
     let user_routes = user_routes
-        // Terminal (ttyd) reverse proxy - WebSocket and HTTP
-        .route("/terminal", get(handlers::terminal::terminal_index))
-        .route("/terminal/", get(handlers::terminal::terminal_index))
+        // Built-in native terminal WebSocket
         .route("/terminal/ws", get(handlers::terminal::terminal_ws))
-        .route("/terminal/reset", post(handlers::terminal::terminal_reset))
-        .route("/terminal/{*path}", get(handlers::terminal::terminal_proxy));
+        .route("/terminal/reset", post(handlers::terminal::terminal_reset));
 
     #[cfg(feature = "rustdesk")]
     let user_routes = user_routes
@@ -304,6 +305,13 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route(
             "/extensions/ttyd/config",
             patch(handlers::extensions::update_ttyd_config),
+        );
+
+    #[cfg(feature = "airferry")]
+    let user_routes = user_routes
+        .route(
+            "/extensions/airferry/config",
+            patch(handlers::extensions::update_airferry_config),
         );
 
     let user_routes = user_routes.route(

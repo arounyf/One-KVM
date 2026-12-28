@@ -7,6 +7,7 @@ pub mod airferry;
 pub mod atx;
 pub mod audio;
 pub mod auth;
+pub mod clipboard;
 pub mod config;
 pub mod db;
 pub mod diagnostics;

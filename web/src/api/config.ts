@@ -26,6 +26,8 @@ import type {
   ExtensionLogs,
   TtydConfig,
   TtydConfigUpdate,
+  AirferryConfig,
+  AirferryConfigUpdate,
   WebConfigResponse,
   WebConfigUpdate,
   WatchdogConfigResponse,
@@ -191,6 +193,12 @@ export const extensionsApi = {
 
   updateTtyd: (config: TtydConfigUpdate) =>
     request<TtydConfig>('/extensions/ttyd/config', {
+      method: 'PATCH',
+      body: JSON.stringify(config),
+    }),
+
+  updateAirferry: (config: AirferryConfigUpdate) =>
+    request<AirferryConfig>('/extensions/airferry/config', {
       method: 'PATCH',
       body: JSON.stringify(config),
     }),

@@ -205,6 +205,7 @@ impl RuntimeBuilder {
             .set_keep_capture_alive(config.stream.keep_capture_alive);
         state.stream_manager.resume_capture_if_requested().await;
         start_uac_playback(&state, &config).await;
+        crate::clipboard::start();
         start_watchdog(&state, &config).await;
         extensions.set_event_bus(events.clone()).await;
         state.remote_access.start_configured(&config).await;

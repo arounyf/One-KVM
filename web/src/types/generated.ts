@@ -278,8 +278,13 @@ export interface TtydConfig {
 	use_tmux: boolean;
 }
 
+export interface AirferryConfig {
+	enabled: boolean;
+}
+
 export interface ExtensionsConfig {
 	ttyd: TtydConfig;
+	airferry: AirferryConfig;
 }
 
 export enum RustDeskMode {
@@ -459,8 +464,14 @@ export interface TtydInfo {
 	config: TtydConfig;
 }
 
+export interface AirferryInfo {
+	available: boolean;
+	config: AirferryConfig;
+}
+
 export interface ExtensionsStatus {
 	ttyd: TtydInfo;
+	airferry: AirferryInfo;
 }
 
 export interface MouseJigglerConfigUpdate {
@@ -678,6 +689,10 @@ export interface StreamConfigUpdate {
 export interface TtydConfigUpdate {
 	enabled?: boolean;
 	use_tmux?: boolean;
+}
+
+export interface AirferryConfigUpdate {
+	enabled?: boolean;
 }
 
 export interface VideoConfigUpdate {

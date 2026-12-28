@@ -1,0 +1,15 @@
+[package]
+name = "raptorq-core"
+version = "2.0.1"
+edition = "2021"
+license = "MIT"
+description = "RFC 6330 RaptorQ codec wrapper for AirFerry"
+
+[dependencies]
+raptorq = "2.0"
+thiserror = "1"
+serde = { version = "1", features = ["derive"], optional = true }
+
+[features]
+default = []
+serde = ["dep:serde", "raptorq/serde"]

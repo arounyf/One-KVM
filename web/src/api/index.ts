@@ -7,6 +7,7 @@ import type {
   Ch9329DescriptorState,
 } from '@/types/generated'
 import { useHidWebSocket, type HidKeyboardEvent, type HidMouseEvent } from '@/composables/useHidWebSocket'
+import type { HidKeyboardBatchStroke } from '@/types/hid'
 import type { StreamSignalReason, StreamState } from '@/types/websocket'
 
 const API_BASE = '/api'
@@ -213,12 +214,6 @@ export const systemApi = {
     request<{ success: boolean; message?: string }>('/system/restart', {
       method: 'POST',
     }),
-
-  hostPower: (action: 'reboot' | 'poweroff') =>
-    request<{ success: boolean; message?: string }>(`/system/${action}`, {
-      method: 'POST',
-      body: JSON.stringify({ confirmed: true }),
-    }, { toastOnError: false }),
 }
 
 export type UpdateChannel = 'stable' | 'beta'
@@ -453,6 +448,36 @@ function mapButton(button?: 'left' | 'right' | 'middle'): number | undefined {
   return buttonMap[button]
 }
 
+export interface ClipboardStatus {
+  connected: boolean
+  has_text: boolean
+  revision: number
+  updated_at_ms: number | null
+  error: string | null
+}
+
+export const clipboardApi = {
+  status: () =>
+    request<ClipboardStatus>('/clipboard/status', {}, { toastOnError: false }),
+
+  latest: () =>
+    request<{ success: boolean; text: string | null }>(
+      '/clipboard/latest',
+      {},
+      { toastOnError: false },
+    ),
+
+  send: (text: string) =>
+    request<{ success: boolean; message?: string | null }>(
+      '/clipboard/send',
+      {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      },
+      { toastOnError: false },
+    ),
+}
+
 export const hidApi = {
   status: () =>
     request<{
@@ -478,6 +503,12 @@ export const hidApi = {
     }>('/hid/status'),
 
   otgSelfCheck: () => request<OtgSelfCheckResponse>('/hid/otg/self-check'),
+
+  keyboardBatch: async (strokes: HidKeyboardBatchStroke[]) => {
+    await ensureHidConnection()
+    await hidWs.sendKeyboardBatch(strokes)
+    return { success: true }
+  },
 
   keyboard: async (type: 'down' | 'up', key: CanonicalKey, modifier?: number) => {
     await ensureHidConnection()
@@ -523,6 +554,12 @@ export const hidApi = {
   consumer: async (usage: number) => {
     await ensureHidConnection()
     await hidWs.sendConsumer({ usage })
+    return { success: true }
+  },
+
+  gamepad: async (report: Uint8Array) => {
+    await ensureHidConnection()
+    await hidWs.sendGamepad(report)
     return { success: true }
   },
 

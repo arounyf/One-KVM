@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { ExternalLink, Terminal, Trash2, X } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { useConsoleAppearance } from '@/composables/useConsoleAppearance'
-import { terminalTheme, terminalUrl } from '@/lib/terminalTheme'
+import TerminalPane from '@/components/TerminalPane.vue'
 
 const props = defineProps<{
   open: boolean
@@ -18,9 +18,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const consoleAppearance = useConsoleAppearance()
-
-// 首次打开后保持 iframe 挂载：关闭弹窗不断开会话，下次打开继续原任务
-const terminalFrame = ref<HTMLIFrameElement | null>(null)
+const paneRef = ref<InstanceType<typeof TerminalPane> | null>(null)
 
 async function clearTerminal() {
   if (!window.confirm(t('extensions.ttyd.clearConfirm'))) return
@@ -31,88 +29,16 @@ async function clearTerminal() {
       headers: { 'Content-Type': 'application/json' },
     })
   } catch {
-    // 接口失败时仍然重载，避免弹窗卡住
   }
-  const frame = terminalFrame.value
-  window.setTimeout(() => {
-    try {
-      frame?.contentWindow?.location.reload()
-    } catch {
-      if (frame) frame.src = frame.src
-    }
-  }, 300)
+  paneRef.value?.restart()
 }
-
-// 终端固定使用深色主题，不跟随应用明暗切换
-const terminalSrc = terminalUrl()
-const terminalBackground = terminalTheme().background
 
 function openTerminalInNewTab() {
-  window.open(terminalSrc, '_blank', 'noopener')
-}
-
-function hideFrameScrollbars(event: Event) {
-  const frame = event.currentTarget as HTMLIFrameElement | null
-  try {
-    const doc = frame?.contentDocument
-    if (!doc) return
-    const pageBackground = terminalBackground
-
-    const styleId = 'one-kvm-terminal-scrollbar-style'
-    let style = doc.getElementById(styleId) as HTMLStyleElement | null
-    if (!style) {
-      style = doc.createElement('style')
-      style.id = styleId
-      const parent = doc.head || doc.documentElement
-      parent.appendChild(style)
-    }
-
-    style.textContent = `
-      html,
-      body,
-      .xterm,
-      .xterm-viewport,
-      .xterm-screen {
-        background: ${pageBackground} !important;
-        -ms-overflow-style: none !important;
-        scrollbar-width: none !important;
-      }
-      .xterm-viewport {
-        -ms-overflow-style: none !important;
-        scrollbar-width: none !important;
-      }
-
-      html::-webkit-scrollbar,
-      body::-webkit-scrollbar,
-      .xterm-viewport::-webkit-scrollbar {
-        width: 0 !important;
-        height: 0 !important;
-        display: none !important;
-      }
-    `
-
-    // 双击终端空白处（没有选中文字）在新标签页打开
-    const hookedDoc = doc as Document & { __oneKvmTerminalNewTab?: boolean }
-    if (!hookedDoc.__oneKvmTerminalNewTab) {
-      hookedDoc.__oneKvmTerminalNewTab = true
-      doc.addEventListener('dblclick', () => {
-        const selection = doc.getSelection?.()?.toString() ?? ''
-        if (selection) return
-        openTerminalInNewTab()
-      })
-    }
-  } catch {
-    // The terminal is served from the same origin; keep the dialog usable if a browser blocks access.
-  }
+  window.open('/terminal', '_blank', 'noopener')
 }
 
 /* ---------------------------------------------------------------------------
  * 浮动拖拽
- *
- * 参考 VirtualKeyboard 的浮动实现，但针对 iframe 做了两处关键处理：
- * 1. 位置只写 transform: translate3d()，不改 left/top，避免每帧触发布局；
- * 2. 拖拽时把 iframe 设为 pointer-events: none 并 setPointerCapture，
- *    否则鼠标移到 iframe 上后 mousemove 会被 iframe 吞掉，拖动会顿/断。
  * ------------------------------------------------------------------------- */
 
 const POSITION_STORAGE_KEY = 'one-kvm-terminal-position'
@@ -163,7 +89,6 @@ function readSavedPosition(): { x: number; y: number } | null {
       return { x: parsed.x, y: parsed.y }
     }
   } catch {
-    // 隐私模式或存储被禁用时忽略
   }
   return null
 }
@@ -172,7 +97,6 @@ function savePosition() {
   try {
     localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(currentPosition))
   } catch {
-    // 忽略存储失败
   }
 }
 
@@ -188,11 +112,6 @@ async function placePanel() {
   }
   const clamped = clampToViewport(start.x, start.y)
   applyPosition(clamped.x, clamped.y)
-}
-
-function setFramePointerEvents(enabled: boolean) {
-  const frame = terminalFrame.value
-  if (frame) frame.style.pointerEvents = enabled ? '' : 'none'
 }
 
 function handleDragStart(event: PointerEvent) {
@@ -211,12 +130,10 @@ function handleDragStart(event: PointerEvent) {
   }
   pendingPosition = { ...currentPosition }
   isDragging.value = true
-  setFramePointerEvents(false)
 
   try {
     ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   } catch {
-    // 部分浏览器/触屏不支持捕获，窗口级监听仍可兜底
   }
   event.preventDefault()
 }
@@ -243,7 +160,6 @@ function handleDragEnd(event?: PointerEvent) {
 
   dragState = null
   isDragging.value = false
-  setFramePointerEvents(true)
 
   if (rafId) {
     window.cancelAnimationFrame(rafId)
@@ -266,13 +182,17 @@ function close() {
 watch(() => props.open, (open) => {
   if (open) {
     void placePanel()
+    window.setTimeout(() => paneRef.value?.focus(), 50)
   } else {
     handleDragEnd()
   }
 }, { flush: 'post' })
 
 onMounted(() => {
-  if (props.open) void placePanel()
+  if (props.open) {
+    void placePanel()
+    window.setTimeout(() => paneRef.value?.focus(), 50)
+  }
   window.addEventListener('pointermove', handleDragMove)
   window.addEventListener('pointerup', handleDragEnd)
   window.addEventListener('pointercancel', handleDragEnd)
@@ -296,16 +216,7 @@ onUnmounted(() => {
     v-if="props.docked"
     class="h-full min-h-0 w-full overflow-hidden bg-background"
   >
-    <iframe
-      v-if="props.open"
-      ref="terminalFrame"
-      :src="terminalSrc"
-      :style="{ backgroundColor: terminalBackground }"
-      class="block h-full w-full border-0"
-      allow="clipboard-read; clipboard-write"
-      scrolling="no"
-      @load="hideFrameScrollbars"
-    />
+    <TerminalPane v-if="props.open" ref="paneRef" />
   </div>
   <Teleport v-else to="body">
     <Transition name="terminal-window-fade">
@@ -355,17 +266,11 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
-        <div class="min-h-0 flex-1">
-          <iframe
-            v-if="props.open"
-            ref="terminalFrame"
-            :src="terminalSrc"
-            :style="{ backgroundColor: terminalBackground }"
-            class="block h-full w-full border-0"
-            allow="clipboard-read; clipboard-write"
-            scrolling="no"
-            @load="hideFrameScrollbars"
-          />
+        <div
+          class="min-h-0 flex-1 overflow-hidden bg-[#282c34]"
+          :style="{ pointerEvents: isDragging ? 'none' : undefined }"
+        >
+          <TerminalPane v-if="props.open" ref="paneRef" />
         </div>
       </div>
     </Transition>
@@ -379,18 +284,10 @@ onUnmounted(() => {
 }
 
 .terminal-window--dragging {
-  will-change: transform;
   user-select: none;
 }
 
-/* 拖拽期间不要抢指针事件，否则 pointermove 会断在 iframe 上 */
-.terminal-window--dragging iframe {
-  pointer-events: none;
-}
-
 .terminal-window__header {
-  cursor: grab;
-  touch-action: none;
   user-select: none;
 }
 
@@ -399,12 +296,9 @@ onUnmounted(() => {
   cursor: grabbing;
 }
 
-.terminal-window-fade-enter-active {
-  transition: opacity 0.18s ease-out;
-}
-
+.terminal-window-fade-enter-active,
 .terminal-window-fade-leave-active {
-  transition: opacity 0.12s ease-in;
+  transition: opacity 0.15s ease, transform 0.15s ease;
 }
 
 .terminal-window-fade-enter-from,

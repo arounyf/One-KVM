@@ -170,6 +170,7 @@ pub struct Streamer {
     current_device: RwLock<Option<VideoDeviceInfo>>,
     state: RwLock<StreamerState>,
     start_lock: tokio::sync::Mutex<()>,
+    init_lock: tokio::sync::Mutex<()>,
     direct_stop: AtomicBool,
     direct_active: AtomicBool,
     direct_handle: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -209,6 +210,7 @@ impl Streamer {
             current_device: RwLock::new(None),
             state: RwLock::new(StreamerState::Uninitialized),
             start_lock: tokio::sync::Mutex::new(()),
+            init_lock: tokio::sync::Mutex::new(()),
             direct_stop: AtomicBool::new(false),
             direct_active: AtomicBool::new(false),
             direct_handle: tokio::sync::Mutex::new(None),
@@ -235,6 +237,7 @@ impl Streamer {
             current_device: RwLock::new(None),
             state: RwLock::new(StreamerState::Uninitialized),
             start_lock: tokio::sync::Mutex::new(()),
+            init_lock: tokio::sync::Mutex::new(()),
             direct_stop: AtomicBool::new(false),
             direct_active: AtomicBool::new(false),
             direct_handle: tokio::sync::Mutex::new(None),
@@ -279,6 +282,12 @@ impl Streamer {
     /// Get current state
     pub async fn state(&self) -> StreamerState {
         *self.state.read().await
+    }
+
+    /// Whether the streamer still needs to discover and bind a capture device.
+    pub async fn needs_initialization(&self) -> bool {
+        *self.state.read().await == StreamerState::Uninitialized
+            || self.current_device.read().await.is_none()
     }
 
     /// Check if config is currently being changed
@@ -349,20 +358,10 @@ impl Streamer {
         resolution: Resolution,
         fps: u32,
     ) -> Result<()> {
-        // Publish "config changing" event
-        self.publish_event(SystemEvent::StreamConfigChanging {
-            transition_id: None,
-            reason: "device_switch".to_string(),
-        })
-        .await;
-
-        // Surface a "device busy" state so the frontend can render a
-        // "please wait" overlay for the (short) duration of the config
-        // change.  The capture loop itself will flip to `Streaming` once
-        // the first frame of the new geometry arrives.
-        *self.state.write().await = StreamerState::Busy;
-        self.publish_event(self.current_state_event().await).await;
-
+        // Validate the requested device before touching the visible state. A
+        // boot race (for example /dev/video0 appearing after One-KVM starts)
+        // must leave the streamer uninitialized so later auto-detection can
+        // still run instead of leaving it stuck in Busy without a device.
         let devices = enumerate_devices()?;
         let device = if device_path.eq_ignore_ascii_case("auto") {
             devices
@@ -380,6 +379,20 @@ impl Streamer {
         let format = resolved.format;
         let resolution = resolved.resolution;
         let fps = resolved.fps;
+
+        // Publish "config changing" event
+        self.publish_event(SystemEvent::StreamConfigChanging {
+            transition_id: None,
+            reason: "device_switch".to_string(),
+        })
+        .await;
+
+        // Surface a "device busy" state so the frontend can render a
+        // "please wait" overlay for the (short) duration of the config
+        // change.  The capture loop itself will flip to `Streaming` once
+        // the first frame of the new geometry arrives.
+        *self.state.write().await = StreamerState::Busy;
+        self.publish_event(self.current_state_event().await).await;
 
         // IMPORTANT: Disconnect all MJPEG clients FIRST before stopping capture
         // This prevents race conditions where clients try to reconnect and reopen the device
@@ -442,6 +455,12 @@ impl Streamer {
 
     /// Initialize with specific device
     pub async fn init_with_device(self: &Arc<Self>, device: VideoDeviceInfo) -> Result<()> {
+        let _init_lock = self.init_lock.lock().await;
+        if self.state().await != StreamerState::Uninitialized
+            && self.current_device.read().await.is_some()
+        {
+            return Ok(());
+        }
         info!(
             "Initializing streamer with device: {} ({})",
             device.name,
@@ -645,8 +664,9 @@ impl Streamer {
             return Ok(());
         }
 
-        if state == StreamerState::Uninitialized {
-            // Auto-initialize if not done
+        if self.needs_initialization().await {
+            // Auto-initialize if not done or if an earlier boot-time attempt
+            // happened before the capture device appeared.
             self.init_auto().await?;
         }
 
@@ -1545,6 +1565,7 @@ impl Default for Streamer {
             current_device: RwLock::new(None),
             state: RwLock::new(StreamerState::Uninitialized),
             start_lock: tokio::sync::Mutex::new(()),
+            init_lock: tokio::sync::Mutex::new(()),
             direct_stop: AtomicBool::new(false),
             direct_active: AtomicBool::new(false),
             direct_handle: tokio::sync::Mutex::new(None),

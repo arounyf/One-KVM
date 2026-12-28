@@ -5,7 +5,7 @@ Pinned native sources used without downloads during build:
   libzint, C bindings and Qt helpers are removed. Writer API stubs, the version wrapper and unused rectangle detector are removed.
   Text rendering, charset guessing and libzueci conversion tables are removed;
   raw QR bytes and ECI syntax parsing are retained. Only static archives are installed for Cargo. See [local patches](../../PATCHES.md#zxing-c) and [LICENSE](zxing/LICENSE).
-- airferry/: AirFerry native ZXing adapter, revision 8a72ab86dee9d8f19b74bfec56c270101c5980ba,
+- airferry/: AirFerry native ZXing adapter, AirFerry v2.0.1,
   MIT. Unused single-code and JNI/C-ABI packing entry points are removed; multi-code
   decoding is unchanged. See airferry/LICENSE.
 

@@ -4,48 +4,18 @@
 #include <cstdint>
 #include <vector>
 #include <stdexcept>
-#include <algorithm>
-#include "BarcodeFormat.h"
-#include "ImageView.h"
-#include "ReadBarcode.h"
 
-// A captured digital display has stable, high-contrast modules. Try the cheap
-// histogram binarizer in known regions, retaining upstream's robust decoder as
-// fallback for gradients, inverted codes, moved layouts or low-quality input.
-static std::vector<AirFerryZxing::DecodeResult> DecodeTracked(
-    const std::vector<uint8_t>& gray, int w, int h, const std::vector<int32_t>& hints) {
-    std::vector<AirFerryZxing::DecodeResult> results;
-    ZXing::ReaderOptions options;
-    options.setFormats(ZXing::BarcodeFormat::QRCode);
-    options.setTryHarder(false);
-    options.setTryInvert(false);
-    options.setBinarizer(ZXing::Binarizer::GlobalHistogram);
-    const ZXing::ImageView full(gray.data(), w, h, ZXing::ImageFormat::Lum, w);
-    for (size_t i = 0; i + 3 < hints.size(); i += 4) {
-        const int margin = std::max(8, std::max(hints[i+2] - hints[i], hints[i+3] - hints[i+1]) * 8 / 100);
-        const int x = std::clamp(hints[i] - margin, 0, w - 1);
-        const int y = std::clamp(hints[i+1] - margin, 0, h - 1);
-        const int right = std::clamp(hints[i+2] + margin, x + 1, w);
-        const int bottom = std::clamp(hints[i+3] + margin, y + 1, h);
-        const auto code = ZXing::ReadBarcode(full.cropped(x, y, right - x, bottom - y), options);
-        if (!code.isValid() || code.bytes().empty()) continue;
-        AirFerryZxing::Bbox bbox = {w, h, 0, 0};
-        for (const auto& point : code.position()) {
-            bbox[0] = std::min(bbox[0], static_cast<int>(point.x) + x);
-            bbox[1] = std::min(bbox[1], static_cast<int>(point.y) + y);
-            bbox[2] = std::max(bbox[2], static_cast<int>(point.x) + x);
-            bbox[3] = std::max(bbox[3], static_cast<int>(point.y) + y);
-        }
-        results.push_back({std::vector<uint8_t>(code.bytes().begin(), code.bytes().end()), bbox});
-    }
-    return results;
-}
-
+// A captured digital display has stable, high-contrast modules. Decode the
+// tracked regions first, falling back to a full-frame scan for moved layouts,
+// density changes or low-quality input. The AirFerry v2 decoder auto-detects
+// both standard QR and AF-Grid tiles.
 struct Decoder {
     tjhandle jpeg = tjInitDecompress();
     std::vector<uint8_t> gray;
     std::vector<int32_t> hints;
     int width = 0, height = 0;
+    int last_grid_side = 0;
+    int empty_tracked_streak = 0;
     unsigned tracked_frames = 0, frames = 0, full_resolution_frames = 0;
     int scale_num = 4;
     ~Decoder() { if (jpeg) tjDestroy(jpeg); }
@@ -66,7 +36,13 @@ extern "C" int af_decode(void* decoder, const uint8_t* jpeg, size_t size,
         if (tjDecompressHeader3(d.jpeg, jpeg, size, &w, &h, &subsamp, &colorspace) != 0 ||
             w <= 0 || h <= 0 || w > 4096 || h > 2160) return -1;
         const bool changed = d.width != w || d.height != h;
-        if (changed) { d.hints.clear(); d.width = w; d.height = h; }
+        if (changed) {
+            d.hints.clear();
+            d.last_grid_side = 0;
+            d.empty_tracked_streak = 0;
+            d.width = w;
+            d.height = h;
+        }
         // TurboJPEG's 3/4 IDCT avoids producing pixels that ZXing does not need.
         // Learn the full layout first; periodically reacquire at full resolution.
         int scale = w >= 1600 && h >= 900 && !changed &&
@@ -87,14 +63,21 @@ extern "C" int af_decode(void* decoder, const uint8_t* jpeg, size_t size,
             auto t1 = Clock::now();
             std::vector<AirFerryZxing::DecodeResult> results;
             if (!d.hints.empty() && ++d.tracked_frames < 90) {
-                results = DecodeTracked(d.gray, sw, sh, d.hints);
-                if (results.size() < d.hints.size() / 4)
-                    results = AirFerryZxing::DecodeMultiRegions(d.gray.data(), d.gray.size(),
-                        sw, sh, sw, d.hints.data(), d.hints.size() / 4, 0.08f);
+                results = AirFerryZxing::DecodeMultiRegions(
+                    d.gray.data(), d.gray.size(), sw, sh, sw,
+                    d.hints.data(), d.hints.size() / 4, 0.08f, d.last_grid_side, false, false);
             }
-            if (d.hints.empty() || d.tracked_frames >= 90 || results.size() < d.hints.size() / 4) {
-                results = AirFerryZxing::DecodeMultiFull(d.gray.data(), d.gray.size(), sw, sh, sw);
+            if (d.hints.empty() || d.tracked_frames >= 90 || results.size() < expected) {
+                results = AirFerryZxing::DecodeMultiFull(
+                    d.gray.data(), d.gray.size(), sw, sh, sw, true, false);
                 d.tracked_frames = 0;
+            }
+            if (!results.empty()) {
+                d.last_grid_side = results.front().grid_side;
+                d.empty_tracked_streak = 0;
+            } else if (d.hints.empty() || ++d.empty_tracked_streak >= 3) {
+                d.last_grid_side = 0;
+                d.empty_tracked_streak = 0;
             }
             jpeg_cost += std::chrono::duration<double, std::milli>(t1 - t0).count();
             qr_cost += std::chrono::duration<double, std::milli>(Clock::now() - t1).count();

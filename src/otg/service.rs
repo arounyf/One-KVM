@@ -18,6 +18,7 @@ pub struct HidDevicePaths {
     pub mouse_relative: Option<PathBuf>,
     pub mouse_absolute: Option<PathBuf>,
     pub consumer: Option<PathBuf>,
+    pub gamepad: Option<PathBuf>,
     pub udc: Option<String>,
     pub keyboard_leds_enabled: bool,
 }
@@ -57,6 +58,7 @@ impl HidDevicePaths {
             &self.mouse_relative,
             &self.mouse_absolute,
             &self.consumer,
+            &self.gamepad,
         ]
         .into_iter()
         .filter_map(|p| p.as_ref().cloned())
@@ -446,6 +448,11 @@ impl OtgService {
             }
         }
 
+        // Close /dev/ttyGS0 before tearing down the ACM function; the vendor
+        // gadget serial driver can oops in gs_close() if the tty is opened or
+        // closed while the function is unbound.
+        crate::clipboard::service().pause_bridge();
+
         let network_runtime = { self.network_bridge.lock().await.as_ref().cloned() };
         if let Some(runtime) = network_runtime {
             debug!("Restoring network before OTG gadget reconcile");
@@ -529,6 +536,13 @@ impl OtgService {
             None
         };
 
+        // CDC ACM virtual serial port for the OneClip clipboard agent.
+        if let Err(e) = manager.add_acm() {
+            let error = format!("Failed to add ACM function: {e}");
+            self.state.write().await.error = Some(error.clone());
+            return Err(AppError::Internal(error));
+        }
+
         if let Some(hid_functions) = desired.hid_functions.clone() {
             let mut paths = HidDevicePaths {
                 udc: Some(udc.clone()),
@@ -569,11 +583,26 @@ impl OtgService {
                 }
             }
 
+            // Kernel f_hid supports at most 4 HID function instances. Combine
+            // consumer control and gamepad into one interface (report IDs 1/2)
+            // when consumer is enabled; otherwise expose gamepad alone.
             if hid_functions.consumer {
-                match manager.add_consumer_control() {
-                    Ok(consumer) => paths.consumer = Some(consumer),
+                match manager.add_consumer_gamepad() {
+                    Ok(path) => {
+                        paths.consumer = Some(path.clone());
+                        paths.gamepad = Some(path);
+                    }
                     Err(e) => {
-                        let error = format!("Failed to add consumer HID function: {}", e);
+                        let error = format!("Failed to add consumer/gamepad HID function: {}", e);
+                        self.state.write().await.error = Some(error.clone());
+                        return Err(AppError::Internal(error));
+                    }
+                }
+            } else {
+                match manager.add_gamepad() {
+                    Ok(gamepad) => paths.gamepad = Some(gamepad),
+                    Err(e) => {
+                        let error = format!("Failed to add gamepad HID function: {}", e);
                         self.state.write().await.error = Some(error.clone());
                         return Err(AppError::Internal(error));
                     }
@@ -709,12 +738,15 @@ impl OtgService {
             state.error = None;
         }
 
+        crate::clipboard::service().resume_bridge();
         info!("OTG gadget reconciled successfully");
         Ok(())
     }
 
     pub async fn shutdown(&self) -> Result<()> {
         info!("Shutting down OTG service");
+
+        crate::clipboard::service().pause_bridge();
 
         {
             let mut desired = self.desired.write().await;

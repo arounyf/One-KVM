@@ -2,12 +2,11 @@
 import { computed, ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import { Copy, Save, Loader2 } from 'lucide-vue-next'
+import { Copy, Save, Loader2, Play, Square } from 'lucide-vue-next'
 import { mcpApi, type McpConfig } from '@/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import CardTitle from './SettingsCardTitle.vue'
 import { useClipboard } from '@/composables/useClipboard'
@@ -61,6 +60,24 @@ async function save(regenerate = false) {
     busy.value = false
   }
 }
+async function setEnabled(value: boolean) {
+  if (busy.value || !config.value) return
+  busy.value = true
+  try {
+    apply(
+      await mcpApi.updateConfig({
+        enabled: value,
+        requests_per_second: config.value.requests_per_second,
+        regenerate_api_key: false,
+      }),
+    )
+    toast.success(t('mcp.saved'))
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : t('mcp.saveFailed'))
+  } finally {
+    busy.value = false
+  }
+}
 async function copy(value: string) {
   if (await clipboard.copy(value)) toast.success(t('mcp.copied'))
   else toast.error(t('mcp.copyFailed'))
@@ -75,17 +92,39 @@ onMounted(load)
         t('mcp.title')
       }}</CardTitle>
       <div class="settings-card-actions">
-        <Button :disabled="busy || !config" @click="save()"
-          ><Loader2 v-if="busy" class="size-4 animate-spin" /><Save v-else class="size-4" />{{
-            t('mcp.save')
-          }}</Button
-        >
+        <div class="settings-service-actions">
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="busy || !config || enabled"
+            @click="setEnabled(true)"
+          >
+            <Play class="size-4 mr-1" />
+            {{ t('extensions.start') }}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="busy || !config || !enabled"
+            @click="setEnabled(false)"
+          >
+            <Square class="size-4 mr-1" />
+            {{ t('extensions.stop') }}
+          </Button>
+        </div>
+        <div class="settings-save-action">
+          <Button :disabled="busy || !config" @click="save()"
+            ><Loader2 v-if="busy" class="size-4 animate-spin" /><Save v-else class="size-4" />{{
+              t('mcp.save')
+            }}</Button
+          >
+        </div>
       </div>
     </CardHeader>
     <CardContent class="space-y-5">
-      <div class="settings-toggle">
+      <div class="space-y-1">
         <Label for="mcp-enabled">{{ t('mcp.enabled') }}</Label>
-        <Switch id="mcp-enabled" v-model="enabled" :disabled="busy || !config" />
+        <p class="text-sm text-muted-foreground">{{ t('mcp.description') }}</p>
       </div>
       <div class="settings-field space-y-2">
         <Label for="mcp-rate">{{ t('settingsUi.mcpRate') }}</Label>

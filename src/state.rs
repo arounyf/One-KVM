@@ -12,7 +12,7 @@ use crate::events::{
     AtxDeviceInfo, AudioDeviceInfo, EventBus, HidDeviceInfo, LedState, MsdDeviceInfo, SystemEvent,
     TtydDeviceInfo, VideoDeviceInfo,
 };
-use crate::extensions::{ExtensionId, ExtensionManager};
+use crate::extensions::ExtensionManager;
 use crate::hid::HidController;
 #[cfg(feature = "mcp")]
 use crate::mcp::{McpHardware, McpService};
@@ -366,11 +366,11 @@ impl AppState {
     }
 
     async fn collect_ttyd_info(&self) -> TtydDeviceInfo {
-        let status = self.extensions.status(ExtensionId::Ttyd).await;
-
+        let available = cfg!(feature = "terminal");
+        let enabled = self.config.get().extensions.ttyd.enabled;
         TtydDeviceInfo {
-            available: self.extensions.check_available(ExtensionId::Ttyd),
-            running: status.is_running(),
+            available,
+            running: available && enabled,
         }
     }
 }

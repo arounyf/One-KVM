@@ -26,6 +26,7 @@ impl RuntimeSupervisor {
         tasks.push(tokio::spawn(async move { web_sessions.reap().await }));
         tasks.push(tokio::spawn(async move { redfish_sessions.reap().await }));
         tasks.push(spawn_extension_health_check(extensions, config.clone()));
+        tasks.push(spawn_video_device_watchdog(state.clone()));
         tasks.push(spawn_hid_recovery_watchdog(state, config));
         Self { tasks }
     }
@@ -51,6 +52,21 @@ fn spawn_extension_health_check(
         }
     });
     tracing::info!("Extension health check task started");
+    task
+}
+
+fn spawn_video_device_watchdog(state: Arc<AppState>) -> JoinHandle<()> {
+    let task = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(3));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            if state.stream_manager.retry_missing_video_device().await {
+                state.publish_device_info().await;
+            }
+        }
+    });
+    tracing::info!("Video device watchdog task started");
     task
 }
 

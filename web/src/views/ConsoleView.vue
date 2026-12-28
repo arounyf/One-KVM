@@ -18,7 +18,7 @@ import { useTheme } from '@/composables/useTheme'
 import { useConsoleLayout } from '@/composables/useConsoleLayout'
 import { getUnifiedAudio } from '@/composables/useUnifiedAudio'
 import { getMicrophone } from '@/composables/useMicrophone'
-import { streamApi, hidApi, atxApi, atxConfigApi, uacApi } from '@/api'
+import { streamApi, hidApi, atxApi, atxConfigApi, uacApi, extensionsApi } from '@/api'
 import { CanonicalKey, HidBackend } from '@/types/generated'
 import type { HidKeyboardEvent, HidMouseEvent } from '@/types/hid'
 import { keyboardEventToCanonicalKey, updateModifierMaskForKey } from '@/lib/keyboardMappings'
@@ -398,6 +398,7 @@ const virtualKeyboardConsumerEnabled = computed(() => {
 const changePasswordDialogOpen = ref(false)
 
 const ttydStatus = ref<{ available: boolean; running: boolean } | null>(null)
+const airferryEnabled = ref(false)
 const showTerminalDialog = ref(false)
 const featureVisibility = useFeatureVisibility()
 const { isDark, toggleTheme } = useTheme()
@@ -405,8 +406,21 @@ const { consoleLayout } = useConsoleLayout()
 provideConsoleAppearance(consoleLayout)
 const terminalAvailable = computed(() => ttydStatus.value?.available !== false)
 const showPower = computed(() => featureVisibility.value.power)
-const showTerminal = computed(() => terminalAvailable.value && featureVisibility.value.webTerminal)
+const showTerminal = computed(
+  () =>
+    terminalAvailable.value &&
+    ttydStatus.value?.running === true &&
+    featureVisibility.value.webTerminal,
+)
 const showPasteText = computed(() => featureVisibility.value.pasteText)
+
+async function refreshExtensionVisibility() {
+  try {
+    const status = await extensionsApi.getAll()
+    airferryEnabled.value = status.airferry?.available === true && status.airferry.config.enabled
+  } catch {
+  }
+}
 
 const videoStatus = computed<ConnectionStatus>(() => {
   if (wsNetworkError.value) return 'connecting'
@@ -3657,6 +3671,7 @@ onMounted(async () => {
   }
   await systemStore.fetchSystemInfo().catch(() => {})
   await systemStore.fetchAllStates()
+  await refreshExtensionVisibility()
   await configStore.refreshHid().then(() => {
     syncMouseModeFromConfig()
   }).catch(() => {})
@@ -3680,6 +3695,7 @@ onMounted(async () => {
 
 onActivated(() => {
   void refreshUacAvailability()
+  void refreshExtensionVisibility()
   void activateConsoleView()
 })
 
@@ -3892,6 +3908,7 @@ onUnmounted(() => {
         :show-power="showPower"
         :atx-enabled="systemStore.atx?.available === true"
         :show-terminal="showTerminal"
+        :airferry-enabled="airferryEnabled"
 
         :show-paste-text="showPasteText"
         :show-mic="microphoneTransferEnabled"

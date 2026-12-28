@@ -8,8 +8,8 @@ use typeshare::typeshare;
 
 use crate::error::{AppError, Result};
 use crate::extensions::{
-    validate_extension_config, ExtensionId, ExtensionInfo, ExtensionLogs, ExtensionsStatus,
-    TtydConfig, TtydInfo,
+    validate_extension_config, AirferryConfig, AirferryInfo, ExtensionId, ExtensionInfo,
+    ExtensionLogs, ExtensionsStatus, TtydConfig, TtydInfo,
 };
 use crate::state::AppState;
 
@@ -21,11 +21,26 @@ pub async fn list_extensions(State(state): State<Arc<AppState>>) -> Json<Extensi
     let config = state.config.get();
     let mgr = &state.extensions;
 
+    let _ = mgr;
+    let ttyd_available = cfg!(feature = "terminal");
+    let ttyd_status = if !ttyd_available {
+        crate::extensions::ExtensionStatus::Unavailable
+    } else if config.extensions.ttyd.enabled {
+        crate::extensions::ExtensionStatus::Running {
+            pid: std::process::id(),
+        }
+    } else {
+        crate::extensions::ExtensionStatus::Stopped
+    };
     Json(ExtensionsStatus {
         ttyd: TtydInfo {
-            available: mgr.check_available(ExtensionId::Ttyd),
-            status: mgr.status(ExtensionId::Ttyd).await,
+            available: ttyd_available,
+            status: ttyd_status,
             config: config.extensions.ttyd.clone(),
+        },
+        airferry: AirferryInfo {
+            available: cfg!(feature = "airferry"),
+            config: config.extensions.airferry.clone(),
         },
     })
 }
@@ -115,14 +130,39 @@ pub struct TtydConfigUpdate {
     pub use_tmux: Option<bool>,
 }
 
+#[typeshare]
+#[derive(Debug, Deserialize)]
+pub struct AirferryConfigUpdate {
+    pub enabled: Option<bool>,
+}
+
+#[cfg(feature = "airferry")]
+pub async fn update_airferry_config(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AirferryConfigUpdate>,
+) -> Result<Json<AirferryConfig>> {
+    state
+        .config
+        .update(|config| {
+            if let Some(enabled) = req.enabled {
+                config.extensions.airferry.enabled = enabled;
+            }
+        })
+        .await?;
+    let new_config = state.config.get();
+    if !new_config.extensions.airferry.enabled {
+        state.airferry.stop().await.ok();
+    }
+    Ok(Json(new_config.extensions.airferry.clone()))
+}
+
 #[cfg(feature = "terminal")]
 pub async fn update_ttyd_config(
     State(state): State<Arc<AppState>>,
     Json(req): Json<TtydConfigUpdate>,
 ) -> Result<Json<TtydConfig>> {
     let current = state.config.get();
-    let was_enabled = current.extensions.ttyd.enabled;
-    let was_use_tmux = current.extensions.ttyd.use_tmux;
+    let previous_shell = current.extensions.ttyd.shell.clone();
 
     state
         .config
@@ -138,29 +178,10 @@ pub async fn update_ttyd_config(
         .await?;
 
     let new_config = state.config.get();
-    let is_enabled = new_config.extensions.ttyd.enabled;
-    let use_tmux_changed = was_use_tmux != new_config.extensions.ttyd.use_tmux;
-
-    if was_enabled && !is_enabled {
-        state.extensions.stop(ExtensionId::Ttyd).await.ok();
-    } else if !was_enabled && is_enabled {
-        if state.extensions.check_available(ExtensionId::Ttyd) {
-            state
-                .extensions
-                .start(ExtensionId::Ttyd, &new_config.extensions)
-                .await
-                .ok();
-        }
-    } else if was_enabled && is_enabled && use_tmux_changed {
-        state.extensions.stop(ExtensionId::Ttyd).await.ok();
-        if state.extensions.check_available(ExtensionId::Ttyd) {
-            state
-                .extensions
-                .start(ExtensionId::Ttyd, &new_config.extensions)
-                .await
-                .ok();
-        }
+    let ttyd = &new_config.extensions.ttyd;
+    if !ttyd.enabled || !ttyd.use_tmux || ttyd.shell != previous_shell {
+        super::terminal::reset_persistent_terminal();
     }
-
+    state.publish_device_info().await;
     Ok(Json(new_config.extensions.ttyd.clone()))
 }

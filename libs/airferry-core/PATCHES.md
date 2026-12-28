@@ -69,28 +69,39 @@ Encoding/decoding algorithms and optional serde/no_std support are unchanged.
 
 Directory: [vendor/transfer-engine](vendor/transfer-engine/).
 
-Source: UR-SillyB/AirFerry, revision 8a72ab86dee9d8f19b74bfec56c270101c5980ba, MIT.
+Source: UR-SillyB/AirFerry v2.0.1, MIT.
 
-Native-only packaging: retain the protocol/session/sender/receiver/assembler sources unchanged.
-Replace the workspace-inherited manifest with explicit native dependencies and emit an rlib.
-Omit the optional WASM/JNI/C-ABI binding modules and their dependencies. Their legacy exact
-wasm-bindgen/js-sys version pins conflict with One-KVM's HTTP stack during Cargo resolution,
-even for native builds. The wire protocol and recovery algorithms are unchanged.
+Native-only packaging: retain the AF2 receiver session, progress, ingest status
+and time modules unchanged. Replace the workspace-inherited manifest with explicit
+native dependencies and emit only an rlib. Omit the WASM/JNI/C-ABI bindings,
+sender host, FFI handle and development CLI. Protocol parsing, recovery and
+verification algorithms are unchanged.
 
-Receiver/development split: expose SenderSession and SenderConfig only with the
-`sender` feature (also available to this crate's own tests). The core regression
-suite enables it as a dev-dependency. The development CLI has been removed.
-Remove the unused ingest_status packing module after deleting its binding callers,
-and remove the unused direct crc32fast dependency. CRC remains in qr-protocol.
-Protocol parsing, descriptor validation and recovery algorithms are unchanged.
+## af2
+
+Directory: [vendor/af2](vendor/af2/).
+
+Source: UR-SillyB/AirFerry v2.0.1, MIT.
+
+Copied unchanged with an explicit native manifest. Provides the AF2 wire frames,
+ROOT/Manifest records, chunk codecs, receiver state machine and sender used by
+the tests.
+
+## raptorq-core
+
+Directory: [vendor/raptorq-core](vendor/raptorq-core/).
+
+Source: UR-SillyB/AirFerry v2.0.1, MIT.
+
+Copied unchanged with an explicit native manifest.
 
 ## qr-protocol
 
 Directory: [vendor/qr-protocol](vendor/qr-protocol/).
 
-Source: UR-SillyB/AirFerry revision 8a72ab86dee9d8f19b74bfec56c270101c5980ba, MIT.
+Source: UR-SillyB/AirFerry v2.0.1, MIT.
 
 Use an explicit native manifest instead of inherited workspace metadata.
-Remove the unused qr_render module and its fast_qr dependency after deleting
-the development CLI. Frame layout, CRC, compression and session code are
-unchanged. Default builds retain all three supported decompression formats.
+Keep only the AF2 chunk compression codecs (`compress.rs`); remove QR/AF-Grid
+rendering, fast_qr and sender-only rendering modules. Wire compression formats
+(RAW/Zstd/XZ) are unchanged.

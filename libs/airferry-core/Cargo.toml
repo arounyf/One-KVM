@@ -28,7 +28,6 @@ cmake = "0.1"
 pkg-config = "0.3"
 
 [dev-dependencies]
-transfer-engine = { path = "vendor/transfer-engine", features = ["sender"] }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [patch.crates-io]
